@@ -39,6 +39,11 @@ export const settings = z
 					buildTimeoutSeconds: seconds.meta({
 						description: "For each service built or pulled",
 					}),
+					storageBytes: bytes.meta({
+						description:
+							"Scratch space, shared equally by the culture's volumes; kept until it is deleted or expires",
+					}),
+					maxVolumes: z.number().int().positive(),
 				})
 				.meta({ description: "Apps from a Compose file" }),
 			healthCheck: z.object({

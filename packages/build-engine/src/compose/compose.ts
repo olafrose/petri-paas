@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -21,6 +22,10 @@ export const COMPOSE_LIMITS = {
 	memoryBytes: 1536 * 1024 * 1024,
 	/** Least memory a service may get. */
 	minServiceMemoryBytes: 32 * 1024 * 1024,
+	/** Scratch space of all of a culture's volumes together. */
+	storageBytes: 1024 * 1024 * 1024,
+	/** Volumes per culture. */
+	volumes: 8,
 } as const;
 
 export type DependsCondition =
@@ -57,8 +62,27 @@ export interface ComposeService {
 	healthcheck?: ServiceHealthcheck;
 	/** Its share of the culture's memory. */
 	memoryBytes: number;
+	/** Scratch space mounted into it. */
+	storage: ServiceStorage[];
 	/** The one service that gets the route and the HTTP health check. */
 	public: boolean;
+}
+
+/**
+ * A path of a service that is the culture's scratch space: a volume kept
+ * while the culture lives, of a fixed size. Services that name the same
+ * Compose volume share it.
+ */
+export interface ServiceStorage {
+	/**
+	 * The volume's key within the culture: `v-<name>` for a Compose
+	 * volume, `p-<service>-<hash of the path>` for one of its own.
+	 */
+	volume: string;
+	/** Absolute, in the container. */
+	path: string;
+	/** The volume's share of the culture's scratch space. */
+	sizeBytes: number;
 }
 
 export interface ComposeApp {
@@ -188,6 +212,7 @@ export function parseCompose(text: string, file: string): ComposeApp {
 	}
 	if (!isMapping(document)) refuse(`${file} has no services`);
 	const notes: string[] = [];
+	const declaredVolumes = new Set<string>();
 
 	for (const [key, value] of Object.entries(document)) {
 		if (key === "services" || key === "x-petri") continue;
@@ -196,11 +221,17 @@ export function parseCompose(text: string, file: string): ComposeApp {
 		if (key.startsWith("x-")) continue;
 		if (key === "volumes" && isMapping(value)) {
 			for (const [volume, config] of Object.entries(value)) {
-				if (isMapping(config) && (config.driver_opts || config.external)) {
+				if (
+					isMapping(config) &&
+					(config.driver_opts ||
+						config.external ||
+						(config.driver !== undefined && config.driver !== "local"))
+				) {
 					refuse(
-						`${file}: volume "${volume}": driver options and external volumes are not supported`,
+						`${file}: volume "${volume}": drivers, driver options and external volumes are not supported: petri. creates the culture's scratch space itself`,
 					);
 				}
+				declaredVolumes.add(volume);
 			}
 		}
 		const ignored = TOP_LEVEL_IGNORED[key];
@@ -219,18 +250,25 @@ export function parseCompose(text: string, file: string): ComposeApp {
 		);
 	}
 
+	const options = readOptions(document["x-petri"], names, notes);
 	const parsed = names.map((name) =>
 		readService(name, services[name], names, notes),
 	);
 	const ordered = startOrder(parsed);
-	const options = readOptions(document["x-petri"], names, notes);
 	const publicService = choosePublic(parsed, options.public);
 	const memory = shareMemory(parsed, options.memory);
+	const storage = readStorage(
+		names.map((name) => [name, (services[name] as Mapping).volumes]),
+		declaredVolumes,
+		options.storage,
+		notes,
+	);
 
 	return {
 		services: ordered.map((service) => ({
 			...service,
 			memoryBytes: memory.get(service.name) ?? 0,
+			storage: storage.get(service.name) ?? [],
 			public: service.name === publicService,
 		})),
 		...(options.port !== undefined && { port: options.port }),
@@ -238,7 +276,7 @@ export function parseCompose(text: string, file: string): ComposeApp {
 	};
 }
 
-type ParsedService = Omit<ComposeService, "memoryBytes" | "public">;
+type ParsedService = Omit<ComposeService, "memoryBytes" | "public" | "storage">;
 
 function readService(
 	name: string,
@@ -303,7 +341,6 @@ function readService(
 		const healthcheck = readHealthcheck(service.healthcheck, where);
 		if (healthcheck) result.healthcheck = healthcheck;
 	}
-	if (service.volumes !== undefined) readVolumes(service.volumes, where, notes);
 	return result;
 }
 
@@ -620,32 +657,143 @@ export function parseDuration(value: unknown, where = "duration"): number {
 	return Math.round(total);
 }
 
-function readVolumes(value: unknown, where: string, notes: string[]) {
-	if (!Array.isArray(value)) refuse(`${where}: "volumes" must be a list`);
-	for (const item of value) {
-		let source: string | undefined;
-		let type: string | undefined;
-		if (typeof item === "string") {
-			const parts = item.split(":");
-			source = parts.length > 1 ? parts[0] : undefined;
-		} else if (isMapping(item)) {
-			type = typeof item.type === "string" ? item.type : undefined;
-			source = typeof item.source === "string" ? item.source : undefined;
-		} else {
-			refuse(`${where}: "volumes" entries must be strings or mappings`);
-		}
-		const hostPath =
-			type === "bind" ||
-			(source !== undefined && /^[./~]/.test(source)) ||
-			type === "npipe";
-		if (hostPath) {
-			refuse(
-				`${where}: volume ${typeof item === "string" ? `"${item}"` : `"${source ?? type}"`} is a host path; services get no host paths`,
-			);
-		}
+const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+/** A service's mount, as the Compose file writes it. */
+interface Mount {
+	/** A Compose volume's name; none for a path of the service's own. */
+	volume?: string;
+	/** A path on the host, which petri. never mounts. */
+	hostPath?: string;
+	target: string;
+}
+
+function readMount(item: unknown, where: string): Mount {
+	if (typeof item === "string") {
+		// SOURCE:TARGET[:MODE], or only TARGET for a volume of its own.
+		const parts = item.split(":");
+		if (parts.length === 1) return { target: item };
+		const [source, target] = parts as [string, string];
+		return /^[./~]/.test(source)
+			? { hostPath: source, target }
+			: { volume: source, target };
 	}
-	notes.push(
-		`${where}: "volumes" are not kept yet: the service's data is lost when it is replaced`,
+	if (!isMapping(item)) {
+		refuse(`${where}: "volumes" entries must be strings or mappings`);
+	}
+	const type = item.type ?? "volume";
+	const source = typeof item.source === "string" ? item.source : undefined;
+	const target = item.target;
+	if (typeof target !== "string") {
+		refuse(`${where}: a volume needs a "target" path`);
+	}
+	if (type === "bind") return { hostPath: source ?? "?", target };
+	if (type === "volume") {
+		return source === undefined ? { target } : { volume: source, target };
+	}
+	// Scratch space too, but in memory under Compose.
+	if (type === "tmpfs") return { target };
+	refuse(
+		`${where}: volumes of type "${String(type)}" are not supported; use a volume`,
+	);
+}
+
+/** An absolute path in the container, normalized. */
+function containerPath(path: string, where: string) {
+	if (
+		!path.startsWith("/") ||
+		path.includes("\0") ||
+		path.length > 255 ||
+		posix.normalize(path) === "/"
+	) {
+		refuse(`${where}: "${path}" is not an absolute path in the container`);
+	}
+	return posix.normalize(path).replace(/\/$/, "");
+}
+
+/**
+ * Named volumes, a service's volumes of its own, and the paths `x-petri`
+ * lists become the culture's scratch space: one volume each, sharing
+ * the culture's space equally. A host path is refused, unless `x-petri`
+ * lists its target: then it is scratch space too, without the host's
+ * files.
+ */
+function readStorage(
+	services: [string, unknown][],
+	declared: ReadonlySet<string>,
+	listed: Map<string, string[]>,
+	notes: string[],
+): Map<string, ServiceStorage[]> {
+	const byService = new Map<string, Omit<ServiceStorage, "sizeBytes">[]>();
+	for (const [name, value] of services) {
+		const where = `service "${name}"`;
+		const paths = new Map<string, string>();
+		const add = (volume: string, path: string) => {
+			if (paths.has(path)) {
+				refuse(`${where}: "${path}" is mounted twice`);
+			}
+			paths.set(path, volume);
+		};
+		const own = (path: string) =>
+			`p-${name}-${createHash("sha256").update(path).digest("hex").slice(0, 12)}`;
+		const wanted = new Set(listed.get(name) ?? []);
+		if (value !== undefined && value !== null) {
+			if (!Array.isArray(value)) refuse(`${where}: "volumes" must be a list`);
+			for (const item of interpolate(value, where) as unknown[]) {
+				const mount = readMount(item, where);
+				const target = containerPath(mount.target, where);
+				if (mount.hostPath !== undefined) {
+					if (!wanted.has(target)) {
+						refuse(
+							`${where}: volume "${mount.hostPath}:${target}" is a host path; services get no host paths. For scratch space there instead, add to the Compose file: x-petri: { storage: { ${name}: [${target}] } }`,
+						);
+					}
+					notes.push(
+						`${where}: ${target} is scratch space; the files of ${mount.hostPath} are not copied`,
+					);
+					continue; // added from the list below
+				}
+				if (mount.volume !== undefined) {
+					if (!VOLUME_NAME.test(mount.volume) || mount.volume.length > 64) {
+						refuse(`${where}: "${mount.volume}" is not a valid volume name`);
+					}
+					if (!declared.has(mount.volume)) {
+						refuse(
+							`${where} uses volume "${mount.volume}", which the top-level "volumes" doesn't declare`,
+						);
+					}
+					add(`v-${mount.volume}`, target);
+				} else {
+					add(own(target), target);
+				}
+			}
+		}
+		for (const path of wanted) {
+			if (!paths.has(path)) add(own(path), path);
+		}
+		byService.set(
+			name,
+			[...paths].map(([path, volume]) => ({ volume, path })),
+		);
+	}
+
+	const volumes = new Set(
+		[...byService.values()].flat().map((mount) => mount.volume),
+	);
+	if (volumes.size > COMPOSE_LIMITS.volumes) {
+		refuse(
+			`The services have ${volumes.size} volumes; a culture may have at most ${COMPOSE_LIMITS.volumes}`,
+		);
+	}
+	const MB = 1024 * 1024;
+	const sizeBytes =
+		Math.floor(COMPOSE_LIMITS.storageBytes / Math.max(volumes.size, 1) / MB) *
+		MB;
+	return new Map(
+		[...byService].map(([name, mounts]) => [
+			name,
+			mounts.map((mount) => ({ ...mount, sizeBytes })),
+		]),
 	);
 }
 
@@ -653,6 +801,8 @@ interface PetriOptions {
 	public?: string;
 	port?: number;
 	memory: Map<string, number>;
+	/** Paths of each service that are scratch space. */
+	storage: Map<string, string[]>;
 }
 
 function readOptions(
@@ -660,12 +810,12 @@ function readOptions(
 	names: readonly string[],
 	notes: string[],
 ): PetriOptions {
-	const options: PetriOptions = { memory: new Map() };
+	const options: PetriOptions = { memory: new Map(), storage: new Map() };
 	if (value === undefined || value === null) return options;
 	if (!isMapping(value)) refuse(`"x-petri" must be a mapping`);
 	const settings = interpolate(value, `"x-petri"`) as Mapping;
 	for (const key of Object.keys(settings)) {
-		if (!["public", "port", "memory"].includes(key)) {
+		if (!["public", "port", "memory", "storage"].includes(key)) {
 			notes.push(`"x-petri": "${key}" is ignored: not known to this version`);
 		}
 	}
@@ -702,6 +852,27 @@ function readOptions(
 			options.memory.set(
 				service,
 				parseSize(size, `"x-petri": memory of "${service}"`),
+			);
+		}
+	}
+	if (settings.storage !== undefined) {
+		const where = `"x-petri": storage`;
+		if (!isMapping(settings.storage)) {
+			refuse(`${where} must map services to paths, e.g. api: [/data]`);
+		}
+		for (const [service, paths] of Object.entries(settings.storage)) {
+			if (!names.includes(service)) {
+				refuse(`${where} names "${service}", which is not a service`);
+			}
+			const list = typeof paths === "string" ? [paths] : paths;
+			if (!Array.isArray(list) || list.some((p) => typeof p !== "string")) {
+				refuse(`${where} of "${service}" must be a list of paths`);
+			}
+			options.storage.set(
+				service,
+				(list as string[]).map((path) =>
+					containerPath(path, `${where} of "${service}"`),
+				),
 			);
 		}
 	}

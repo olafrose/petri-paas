@@ -263,6 +263,8 @@ x-petri:
   public: web
   port: 3000          # else build.port, else its EXPOSE
   memory: {db: 256m}  # else an equal share of the culture's memory
+  storage:            # scratch space at these paths (see below)
+    api: [/documents]
 \`\`\`
 
 - Used: \`build\` (\`context\`, \`dockerfile\`, \`args\`, \`target\`),
@@ -272,14 +274,27 @@ x-petri:
   build log.
 - Refused, naming the service and the key: \`privileged\`,
   \`network_mode\`, \`pid\`, \`ipc\`, \`cap_add\`, \`devices\`,
-  \`security_opt\`, host paths in \`volumes\`, \`env_file\`, and
-  variables (\`\${VAR}\`): write the value, or put it in \`env\`.
+  \`security_opt\`, host paths in \`volumes\` (unless \`x-petri\`
+  lists them, see below), \`env_file\`, and variables (\`\${VAR}\`):
+  write the value, or put it in \`env\`.
 - Each service is built (or pulled) in turn, each within the build time;
   the services share the culture's memory. \`GET ${api}/settings\`
   lists both, and how many services a culture may have.
-- Data is not kept yet: a database starts empty after every restart and
-  redeploy. A redeploy stops the old services for the seconds the new
-  ones take to start.
+- **Storage** is scratch space, for trying and showing, not for data
+  that matters: named volumes, a service's own volumes, and the paths
+  \`x-petri: storage\` lists (a host path like \`./data:/data\` is
+  refused unless its target is listed; the host's files are not
+  copied). The culture's volumes share its storage equally (1 GB, see
+  \`GET ${api}/settings\`); writing past that fails with "no space
+  left". Data stays through stops, restarts and redeploys, and is gone
+  when the culture is deleted or expires. On a host without disk quotas
+  the storage is in memory: it counts against the service's memory and
+  is lost when the service stops; the build log says which.
+- A redeploy keeps a pulled service with storage (the database)
+  running as it is, with its data, and replaces the others: they stop
+  for the seconds the new ones take to start. Its image can't change on
+  that data (refused: delete the culture and grow it again); other
+  changes to it apply at the next restart.
 - \`?source=runtime&service=<name>\` shows one service's output.
 
 Replace the \`<…>\` placeholders. From a public Git repository

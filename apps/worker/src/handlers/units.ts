@@ -5,6 +5,7 @@ import {
 	type DockerRuntime,
 	nextContainerName,
 	oldContainerName,
+	type StorageMount,
 	serviceContainerName,
 } from "@petri/runtime";
 import { type AppSettings, imageName, StepFailure } from "./app-runtime.ts";
@@ -76,6 +77,11 @@ export interface StartOptions {
 	timeoutMs: number;
 	/** Names to give the containers instead of the units' own. */
 	name?: (unit: Unit) => string;
+	/**
+	 * Containers that keep running as they are (services with storage, on
+	 * a redeploy); the others still wait for them as `depends_on` asks.
+	 */
+	keep?: ReadonlySet<string>;
 }
 
 /**
@@ -98,6 +104,14 @@ export async function startUnits(
 		}
 		const name = nameOf(unit);
 		const spec = unit.spec;
+		if (options.keep?.has(name)) {
+			const kept = await runtime.inspectContainer(name);
+			if (!kept)
+				throw new StepFailure(`The container of ${unitLabel(unit)} is gone`);
+			ids.set(name, kept.id);
+			continue;
+		}
+		const { storage, fresh } = await ensureStorage(options, unit);
 		const id = await runtime.createContainer({
 			deploymentId: options.deploymentId,
 			buildId: options.buildId,
@@ -113,8 +127,13 @@ export async function startUnits(
 				...(spec.entrypoint && { entrypoint: spec.entrypoint }),
 				...(spec.healthcheck && { healthcheck: spec.healthcheck }),
 				limits: { memoryBytes: spec.memoryBytes },
+				storage,
 			}),
 		});
+		// A new volume belongs to root unless the image has the directory.
+		if (fresh.length > 0 && !(await runtime.runsAsRoot(unit.image))) {
+			await runtime.giveToContainerUser(name, fresh);
+		}
 		ids.set(name, id);
 		// Started again after a stop: a crash must show as a crash.
 		await runtime.disableRestarts(options.deploymentId, name);
@@ -122,6 +141,37 @@ export async function startUnits(
 		await runtime.startContainer(name);
 	}
 	return ids;
+}
+
+/**
+ * The unit's volumes, created if missing (a new culture, or one whose
+ * Compose file got a volume); existing ones keep their data. Returns the
+ * mounts, and the paths of new volumes on disk.
+ */
+async function ensureStorage(options: StartOptions, unit: Unit) {
+	const storage: StorageMount[] = [];
+	const fresh: string[] = [];
+	for (const mount of unit.spec?.storage ?? []) {
+		const volume = await options.runtime.ensureVolume(
+			options.deploymentId,
+			mount.volume,
+			mount.sizeBytes,
+		);
+		storage.push({ volume: volume.name, path: mount.path });
+		if (!volume.created) continue;
+		const size = `${Math.round(mount.sizeBytes / 1024 / 1024)} MB`;
+		if (volume.kind === "disk") {
+			fresh.push(mount.path);
+			options.note(
+				`Scratch space for ${unitLabel(unit)} at ${mount.path}: ${size} on disk`,
+			);
+		} else {
+			options.note(
+				`Scratch space for ${unitLabel(unit)} at ${mount.path}: ${size} in memory (this host's Docker volumes have no disk quotas): it counts against the service's memory and is lost when the service stops`,
+			);
+		}
+	}
+	return { storage, fresh };
 }
 
 /** Waits until the service is healthy, or has finished successfully. */
@@ -196,11 +246,16 @@ export async function recoverInterruptedSwitch(
 	const containers = await runtime.containersOf(deploymentId);
 	const old = containers.filter((container) => isOld(container.name));
 	if (old.length === 0) return false;
-	const oldBuild = old[0]?.buildId;
+	// Build ids sort by time. A service with storage that kept running
+	// stays: it runs an earlier build, not the new one.
+	const oldBuild = old
+		.map((container) => container.buildId ?? "")
+		.sort()
+		.at(-1) as string;
 	const next = nextContainerName(deploymentId);
 	for (const container of containers) {
 		if (isOld(container.name) || container.name === next) continue;
-		if (container.buildId !== oldBuild) {
+		if (container.buildId === null || container.buildId > oldBuild) {
 			await runtime.removeContainerNamed(container.name);
 		}
 	}

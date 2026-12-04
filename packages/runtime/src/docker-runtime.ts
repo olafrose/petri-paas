@@ -1,4 +1,6 @@
 import { createReadStream } from "node:fs";
+import { posix } from "node:path";
+import { Readable } from "node:stream";
 import { DockerApiError, DockerClient } from "./docker-client.ts";
 
 /** Labels on everything petri. creates, so it can be found again. */
@@ -39,6 +41,33 @@ export const KEPT_CAPABILITIES = [
 	"NET_BIND_SERVICE",
 ] as const;
 
+/**
+ * What a container with storage keeps on top: images like PostgreSQL's
+ * set up their data directory as root before switching users, which
+ * needs DAC_OVERRIDE and FOWNER once the directory belongs to that user
+ * (the second start on kept data); KILL lets the init process pass a
+ * stop signal on to it, so it shuts down cleanly instead of being
+ * killed. All three are among Docker's defaults, and none reaches
+ * beyond the container.
+ */
+export const STORAGE_CAPABILITIES = ["DAC_OVERRIDE", "FOWNER", "KILL"] as const;
+
+/** A volume of the deployment, mounted into the container. */
+export interface StorageMount {
+	/** The volume's name (`volumeName`). */
+	volume: string;
+	/** Absolute, in the container. */
+	path: string;
+}
+
+/**
+ * Where a volume's data lives: on disk with a quota, or, on a host
+ * whose Docker volumes have no quotas, in memory (counted against the
+ * memory of the container that writes it, and gone when no container
+ * mounts it).
+ */
+export type VolumeKind = "disk" | "memory";
+
 /** A Compose `healthcheck`, as Docker runs it (durations in nanoseconds). */
 export interface Healthcheck {
 	test: string[];
@@ -73,6 +102,8 @@ export interface ContainerSpec {
 	/** Run by Docker; its result is the container's health. */
 	healthcheck?: Healthcheck;
 	limits?: Partial<ResourceLimits>;
+	/** Volumes from `ensureVolume`. */
+	storage?: StorageMount[];
 }
 
 export interface ContainerState {
@@ -152,6 +183,9 @@ export const serviceContainerName = (deploymentId: string, service: string) =>
 export const oldContainerName = (name: string) => `${name}.old`;
 /** The deployment's own network (see `ensureNetwork`). */
 export const networkName = (deploymentId: string) => `petri-${deploymentId}`;
+/** A volume of the deployment; `key` is unique within it. */
+export const volumeName = (deploymentId: string, key: string) =>
+	`petri-${deploymentId}-${key}`;
 
 /**
  * Prefix of the host interface of every app network. The host firewall
@@ -210,6 +244,14 @@ export class DockerRuntime {
 		return body.Id;
 	}
 
+	async imageId(imageName: string): Promise<string> {
+		const { body } = await this.#docker.call<{ Id: string }>(
+			"GET",
+			`/images/${encodeURIComponent(imageName)}/json`,
+		);
+		return body.Id;
+	}
+
 	/** TCP ports the image declares with EXPOSE, lowest first. */
 	async exposedPorts(imageName: string): Promise<number[]> {
 		const { body } = await this.#docker.call<{
@@ -231,6 +273,159 @@ export class DockerRuntime {
 				accept: [404, 409],
 			},
 		);
+	}
+
+	/** Gives an image another tag (e.g. for a later build that keeps it). */
+	async tagImage(imageName: string, newName: string): Promise<void> {
+		const colon = newName.lastIndexOf(":");
+		await this.#docker.call(
+			"POST",
+			`/images/${encodeURIComponent(imageName)}/tag`,
+			{
+				query: { repo: newName.slice(0, colon), tag: newName.slice(colon + 1) },
+			},
+		);
+	}
+
+	/** Whether the image runs as root (its USER is unset, root or 0). */
+	async runsAsRoot(imageName: string): Promise<boolean> {
+		const { body } = await this.#docker.call<{ Config: { User?: string } }>(
+			"GET",
+			`/images/${encodeURIComponent(imageName)}/json`,
+		);
+		const user = (body.Config.User ?? "").split(":")[0] ?? "";
+		return user === "" || user === "root" || user === "0";
+	}
+
+	/** Null until a volume was created: whether volumes can have quotas. */
+	#quotas: boolean | null = null;
+
+	/**
+	 * The deployment's volume `key`, of `sizeBytes`; created if missing.
+	 * An existing one is kept as it is, data and size. Docker's local
+	 * volumes have a size only where they are on XFS with project quotas;
+	 * elsewhere the volume is in memory (`VolumeKind`).
+	 */
+	async ensureVolume(
+		deploymentId: string,
+		key: string,
+		sizeBytes: number,
+	): Promise<{ name: string; created: boolean; kind: VolumeKind }> {
+		const name = volumeName(deploymentId, key);
+		const existing = await this.#docker.call<{
+			Options: Record<string, string> | null;
+		}>("GET", `/volumes/${encodeURIComponent(name)}`, { accept: [404] });
+		if (existing.status !== 404) {
+			const kind = existing.body.Options?.type === "tmpfs" ? "memory" : "disk";
+			return { name, created: false, kind };
+		}
+		const create = (options: Record<string, string>) =>
+			this.#docker.call("POST", "/volumes/create", {
+				json: {
+					Name: name,
+					Driver: "local",
+					DriverOpts: options,
+					Labels: {
+						[LABELS.managed]: "true",
+						[LABELS.deployment]: deploymentId,
+					},
+				},
+			});
+		if (this.#quotas !== false) {
+			try {
+				await create({ size: String(sizeBytes) });
+				this.#quotas = true;
+				return { name, created: true, kind: "disk" };
+			} catch (error) {
+				if (
+					!(error instanceof DockerApiError) ||
+					!/quota/i.test(error.message)
+				) {
+					throw error;
+				}
+				this.#quotas = false;
+			}
+		}
+		// World-writable, as the image's user may be anyone; files belong
+		// to whoever writes them.
+		await create({
+			type: "tmpfs",
+			device: "tmpfs",
+			o: `size=${sizeBytes},mode=1777`,
+		});
+		return { name, created: true, kind: "memory" };
+	}
+
+	/** Whether the deployment's volume `key` exists (with its data). */
+	async hasVolume(deploymentId: string, key: string): Promise<boolean> {
+		const { status } = await this.#docker.call(
+			"GET",
+			`/volumes/${encodeURIComponent(volumeName(deploymentId, key))}`,
+			{ accept: [404] },
+		);
+		return status !== 404;
+	}
+
+	/** Removes the deployment's volumes, except those named in `keep`. */
+	async removeVolumes(
+		deploymentId: string,
+		keep: readonly string[] = [],
+	): Promise<string[]> {
+		const removed: string[] = [];
+		for (const volume of await this.#listVolumes([
+			`${LABELS.managed}=true`,
+			`${LABELS.deployment}=${deploymentId}`,
+		])) {
+			if (keep.includes(volume.name)) continue;
+			await this.removeVolume(volume.name);
+			removed.push(volume.name);
+		}
+		return removed;
+	}
+
+	async removeVolume(name: string): Promise<void> {
+		await this.#docker.call("DELETE", `/volumes/${encodeURIComponent(name)}`, {
+			accept: [404],
+		});
+	}
+
+	/** Every volume petri. created (by its labels). */
+	listVolumes(): Promise<ManagedResource[]> {
+		return this.#listVolumes([`${LABELS.managed}=true`]);
+	}
+
+	async #listVolumes(labels: string[]): Promise<ManagedResource[]> {
+		const { body } = await this.#docker.call<{
+			Volumes: { Name: string; Labels: Record<string, string> | null }[] | null;
+		}>("GET", "/volumes", { query: { filters: { label: labels } } });
+		return (body.Volumes ?? []).flatMap((volume) => {
+			const deploymentId = volume.Labels?.[LABELS.deployment];
+			if (!deploymentId) return [];
+			return [
+				{ name: volume.Name, deploymentId, buildId: null, service: null },
+			];
+		});
+	}
+
+	/**
+	 * Gives the mount points of new volumes to the user the container runs
+	 * as (resolved by Docker in the container's own user database), so an
+	 * app that doesn't run as root can write there. Docker gives a new
+	 * volume the owner of the image's directory at that path, or root if
+	 * the image has none. Call on a created container, before it starts.
+	 */
+	async giveToContainerUser(name: string, paths: string[]): Promise<void> {
+		for (const path of paths) {
+			await this.#docker.call(
+				"PUT",
+				`/containers/${encodeURIComponent(name)}/archive`,
+				{
+					query: { path: posix.dirname(path), copyUIDGID: true },
+					stream: Readable.from([directoryTar(posix.basename(path))]),
+					contentType: "application/x-tar",
+				},
+			);
+		}
 	}
 
 	/** The deployment's own network; created if missing. */
@@ -625,9 +820,37 @@ function parseRevision(label: string | undefined): number | null {
 const IMAGE_TAG =
 	/^petri\/([0-9a-f-]{36})(?:\/([a-z0-9]+(?:[-_][a-z0-9]+)*))?:([0-9a-f-]{36})$/;
 
+/**
+ * A tar archive of one empty directory: extracted with `copyUIDGID`, it
+ * gives an existing directory to the container's user.
+ */
+export function directoryTar(name: string): Buffer {
+	const header = Buffer.alloc(512);
+	const field = (offset: number, length: number, value: string) =>
+		header.write(value.slice(0, length), offset, "utf8");
+	const octal = (offset: number, length: number, value: number) =>
+		field(offset, length, `${value.toString(8).padStart(length - 1, "0")}\0`);
+	field(0, 100, `${name}/`);
+	octal(100, 8, 0o755);
+	octal(108, 8, 0);
+	octal(116, 8, 0);
+	octal(124, 12, 0);
+	octal(136, 12, Math.floor(Date.now() / 1000));
+	field(148, 8, "        ");
+	field(156, 1, "5"); // directory
+	field(257, 6, "ustar\0");
+	field(263, 2, "00");
+	let sum = 0;
+	for (const byte of header) sum += byte;
+	field(148, 8, `${sum.toString(8).padStart(6, "0")}\0 `);
+	// The archive ends with two empty blocks.
+	return Buffer.concat([header, Buffer.alloc(1024)]);
+}
+
 /** The container-create request. The only place security settings are set. */
 export function createBody(spec: ContainerSpec) {
 	const limits = { ...DEFAULT_LIMITS, ...spec.limits };
+	const storage = spec.storage ?? [];
 	return {
 		Image: spec.image,
 		Env: Object.entries(spec.env ?? {}).map(
@@ -666,14 +889,21 @@ export function createBody(spec: ContainerSpec) {
 			NanoCpus: Math.round(limits.cpus * 1e9),
 			PidsLimit: limits.pids,
 			CapDrop: ["ALL"],
-			CapAdd: [...KEPT_CAPABILITIES],
+			CapAdd: [
+				...KEPT_CAPABILITIES,
+				...(storage.length > 0 ? STORAGE_CAPABILITIES : []),
+			],
 			SecurityOpt: ["no-new-privileges:true"],
 			Privileged: false,
-			// No host ports, mounts or devices.
+			// No host ports, paths or devices; only the deployment's volumes.
 			PublishAllPorts: false,
 			PortBindings: {},
 			Binds: [],
-			Mounts: [],
+			Mounts: storage.map((mount) => ({
+				Type: "volume",
+				Source: mount.volume,
+				Target: mount.path,
+			})),
 			Devices: [],
 			// Reaps zombie processes; apps don't need their own init.
 			Init: true,

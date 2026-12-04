@@ -45,6 +45,8 @@ export const settingsRoutes: FastifyPluginAsyncZod<{
 				maxServices: COMPOSE_LIMITS.services,
 				memoryBytes: COMPOSE_LIMITS.memoryBytes,
 				buildTimeoutSeconds: toSeconds(DEFAULT_BUILD_TIMEOUT_MS),
+				storageBytes: COMPOSE_LIMITS.storageBytes,
+				maxVolumes: COMPOSE_LIMITS.volumes,
 			},
 			healthCheck: { timeoutSeconds: toSeconds(DEFAULT_HEALTH_TIMEOUT_MS) },
 			temporaryTtlHours: { ...TTL_HOURS },

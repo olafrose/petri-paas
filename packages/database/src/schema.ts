@@ -145,6 +145,8 @@ export interface StoredService {
 		retries?: number;
 	};
 	memoryBytes: number;
+	/** Scratch space: paths that are volumes of the culture. */
+	storage?: { volume: string; path: string; sizeBytes: number }[];
 }
 
 /** A project's preview image, stored in the uploads volume. Stored as JSON. */

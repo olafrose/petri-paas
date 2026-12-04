@@ -40,7 +40,13 @@ export function BuildHistory({ builds }: { builds: BuildSummary[] }) {
 						{!build.ref && "archive"}
 						{build.provider && ` · ${PROVIDER[build.provider]}`}
 						{build.services &&
-							` (${build.services.map((service) => service.name).join(", ")})`}
+							` (${build.services
+								.map(
+									(service) =>
+										service.name +
+										(service.storage.length > 0 ? " with storage" : ""),
+								)
+								.join(", ")})`}
 					</span>
 					<span>
 						<Label>{RESULT[build.status]}</Label>

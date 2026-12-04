@@ -314,6 +314,10 @@ export const buildSummary = z
 					image: z.string().nullable().meta({
 						description: "The image it runs; null: built from the source",
 					}),
+					storage: z.array(z.string()).meta({
+						description:
+							"Its paths that are scratch space, kept until the culture is deleted or expires",
+					}),
 				}),
 			)
 			.nullable()

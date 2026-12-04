@@ -24,6 +24,7 @@ import {
 	createBody,
 	DockerRuntime,
 	KEPT_CAPABILITIES,
+	STORAGE_CAPABILITIES,
 } from "./docker-runtime.ts";
 
 // Both started by `pnpm dev:infra` (and in CI).
@@ -39,7 +40,14 @@ const runtime = new DockerRuntime(dockerHost);
 const docker = new DockerClient(dockerHost);
 const workDir = mkdtempSync(join(tmpdir(), "petri-runtime-"));
 const created: string[] = [];
-const images: Record<"web" | "crash", { name: string; archive: string }> = {
+const images: Record<
+	"web" | "crash" | "user",
+	{ name: string; archive: string }
+> = {
+	user: {
+		name: `petri-test/user:${randomUUID()}`,
+		archive: join(workDir, "user.tar"),
+	},
 	web: {
 		name: `petri-test/web:${randomUUID()}`,
 		archive: join(workDir, "web.tar"),
@@ -77,18 +85,24 @@ beforeAll(async () => {
 		"crash",
 		'FROM busybox:1.37\nCMD ["sh", "-c", "echo crashing; exit 7"]\n',
 	);
+	await build(
+		"user",
+		"FROM busybox:1.37\nRUN adduser -D -u 1234 app && mkdir /data\nUSER app\n",
+	);
 }, 180_000);
 
 afterEach(async () => {
 	for (const id of created.splice(0)) {
-		await runtime.removeContainer(id);
+		await runtime.removeContainers(id);
 		await runtime.removeNetwork(id);
+		await runtime.removeVolumes(id);
 	}
 });
 
 afterAll(async () => {
 	await runtime.removeImage(images.web.name);
 	await runtime.removeImage(images.crash.name);
+	await runtime.removeImage(images.user.name);
 	rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -278,8 +292,108 @@ describe("containers", { timeout: 60_000 }, () => {
 	});
 });
 
+/** Runs `script` in a container of `image` and returns its output. */
+async function runOnce(
+	deploymentId: string,
+	image: string,
+	script: string,
+	spec: Partial<Parameters<DockerRuntime["createContainer"]>[0]> = {},
+) {
+	const network = await runtime.ensureNetwork(deploymentId);
+	const name = `petri-${deploymentId}-once`;
+	await runtime.createContainer({
+		deploymentId,
+		buildId: "build-1",
+		name,
+		image,
+		network,
+		command: ["sh", "-c", script],
+		...spec,
+	});
+	return {
+		name,
+		output: async () => {
+			await runtime.startContainer(name);
+			await vi.waitFor(
+				async () => {
+					const state = await runtime.inspectContainer(name);
+					expect(state?.status).toBe("exited");
+				},
+				{ timeout: 20_000, interval: 200 },
+			);
+			const output = await runtime.logs(deploymentId, 50, name);
+			await runtime.removeContainerNamed(name);
+			return output;
+		},
+	};
+}
+
+describe("storage", { timeout: 60_000 }, () => {
+	test("a volume has its size, and keeps its data", async () => {
+		const id = deployment();
+		const volume = await runtime.ensureVolume(id, "v-data", 16 * 1024 * 1024);
+		expect(volume.created).toBe(true);
+		const again = await runtime.ensureVolume(id, "v-data", 32 * 1024 * 1024);
+		expect(again).toEqual({ ...volume, created: false });
+		expect(await runtime.hasVolume(id, "v-data")).toBe(true);
+		const storage = [{ volume: volume.name, path: "/data" }];
+
+		await runtime.loadImage(images.web.archive, images.web.name);
+		const first = await runOnce(
+			id,
+			images.web.name,
+			"echo kept > /data/note; dd if=/dev/zero of=/data/big bs=1M count=32 2>&1 | grep -o 'No space left on device'",
+			{ storage },
+		);
+		const output = await first.output();
+		// Writing past the size fails instead of filling the host's disk.
+		expect(output).toMatch(/No space left on device/);
+
+		if (volume.kind === "disk") {
+			// In memory, the data goes when no container mounts it.
+			const second = await runOnce(id, images.web.name, "cat /data/note", {
+				storage,
+			});
+			expect(await second.output()).toContain("kept");
+		}
+		expect(await runtime.removeVolumes(id)).toEqual([volume.name]);
+		expect(await runtime.hasVolume(id, "v-data")).toBe(false);
+	});
+
+	test("containers with storage keep the capabilities a database needs", async () => {
+		const id = deployment();
+		await runtime.loadImage(images.web.archive, images.web.name);
+		const volume = await runtime.ensureVolume(id, "v-db", 16 * 1024 * 1024);
+		const once = await runOnce(id, images.web.name, "true", {
+			storage: [{ volume: volume.name, path: "/data" }],
+		});
+		const { body } = await docker.call<{ HostConfig: { CapAdd: string[] } }>(
+			"GET",
+			`/containers/${once.name}/json`,
+		);
+		expect([...body.HostConfig.CapAdd].sort()).toEqual(
+			[...KEPT_CAPABILITIES, ...STORAGE_CAPABILITIES].sort(),
+		);
+		await runtime.removeContainerNamed(once.name);
+	});
+
+	test("a directory goes to the user the image runs as", async () => {
+		const id = deployment();
+		await runtime.loadImage(images.user.archive, images.user.name);
+		expect(await runtime.runsAsRoot(images.user.name)).toBe(false);
+		expect(await runtime.runsAsRoot(images.web.name)).toBe(true);
+		const once = await runOnce(
+			id,
+			images.user.name,
+			"touch /data/x && echo writable; stat -c %U /data",
+		);
+		await runtime.giveToContainerUser(once.name, ["/data"]);
+		expect(await once.output()).toMatch(/writable\n\S+ app\n/);
+	});
+});
+
 describe("the socket proxy", () => {
-	test("blocks running commands in apps, volumes, builds and system information", async () => {
+	test("blocks running commands in apps, builds and system information", async () => {
 		const id = deployment();
 		await runWeb(id);
 		// Creating an exec session falls under the containers API, but it
@@ -292,7 +406,6 @@ describe("the socket proxy", () => {
 		for (const [method, path] of [
 			["POST", `/exec/${body.Id}/start`],
 			["GET", `/exec/${body.Id}/json`],
-			["GET", "/volumes"],
 			["GET", "/info"],
 			["POST", "/build"],
 			["POST", "/swarm/init"],
@@ -319,6 +432,7 @@ test("callers cannot loosen the security settings", () => {
 	expect(body.HostConfig.Privileged).toBe(false);
 	expect(body.HostConfig.CapDrop).toEqual(["ALL"]);
 	expect(body.HostConfig.Binds).toEqual([]);
+	expect(body.HostConfig.Mounts).toEqual([]);
 });
 
 test("a service keeps the fixed settings and gets its name on the network", () => {

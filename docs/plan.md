@@ -1212,6 +1212,33 @@ works at the preview address; a redeploy keeps the database's data; a
 culture that writes past its scratch limit gets an error, not the
 host's disk.
 
+**Decided** (building it; the owner chose XFS with a fallback): Docker's
+local volumes take a `size` only on XFS with project quotas; a loop
+file can't be mounted by Docker's local driver (`loop` is a feature of
+`mount(8)`, not the kernel) and the worker has no host access. So a
+petri. host puts `/var/lib/docker/volumes` on XFS (`prjquota`; the
+operations guide has the steps, CI does it on a loop file), and where
+Docker says it has no quota support, a volume is a `tmpfs` of the same
+size: in memory, counted against the service's memory, gone when the
+service stops. The build log says which. The culture's volumes share
+1 GB equally (at most eight), the size fixed when one is created. A host
+path is refused unless `x-petri: storage` lists its target; the host's
+files are not copied. Ownership: Docker copies the image's directory
+into a new volume; one on disk is then given to the image's user
+through the archive API with `copyUIDGID`, so Docker resolves the user
+in the image (`tmpfs` volumes are `1777`). PostgreSQL's second start
+needs `DAC_OVERRIDE` and `FOWNER` (tried: `FOWNER` alone isn't enough;
+`DAC_READ_SEARCH` would do but enables `open_by_handle_at`, the
+"shocker" escape), and without `KILL` tini can't forward the stop
+signal and the database is killed: containers with storage get these
+three (Docker defaults). A redeploy keeps a pulled service with storage
+running when its image is the same (tagged for the new build, not
+pulled); its other changes apply at the next restart. A changed image is
+refused while its data exists, also for a stopped culture. A successful
+build removes volumes it no longer uses. The socket proxy allows the
+volumes API, which adds nothing a compromised worker couldn't already
+do with the containers API.
+
 ### 6.4 Review: network rules and limits
 
 A review with fixes, against architecture 15 and the shapes 6.1 to 6.3
@@ -1224,7 +1251,14 @@ added.
     a common abuse target; proposed: blocked).
 -   Limits: disk is the gap. The writable layer of a container has no
     size limit (overlay2 needs XFS with project quotas for one); images,
-    build cache and logs have theirs. Measure what a misbehaving app can
+    build cache and logs have theirs. Nor has an anonymous volume from
+    an image's `VOLUME` that no storage covers (6.3 gives sizes only to
+    the volumes it creates).
+-   Capabilities: since 6.3, containers with storage keep
+    `DAC_OVERRIDE`, `FOWNER` and `KILL`. Check whether all apps should
+    get `KILL` (without it, tini can't forward a stop signal to a
+    process that switched users, so such apps are killed at the
+    timeout). Measure what a misbehaving app can
     fill, and either limit it or have the worker watch the free space
     and refuse new builds below a threshold.
 -   Also: PIDs and open files per container, the number of cultures

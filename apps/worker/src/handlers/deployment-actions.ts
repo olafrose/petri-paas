@@ -145,10 +145,15 @@ export function deploymentStartHandler(
 				}
 				current = deployment.status;
 
-				// The build its containers run; any of them says.
-				const buildId = (await currentContainers(runtime, deploymentId)).find(
-					(container) => container.buildId,
-				)?.buildId;
+				// The build its containers run: the latest of theirs. A service
+				// with storage that kept running through a redeploy is still
+				// labeled with an earlier one (build ids sort by time).
+				const buildId = (await currentContainers(runtime, deploymentId))
+					.flatMap((container) =>
+						container.buildId ? [container.buildId] : [],
+					)
+					.sort()
+					.at(-1);
 				if (!buildId) {
 					throw new StepFailure(
 						"The app's container no longer exists; deploy it again",
@@ -182,10 +187,9 @@ export function deploymentStartHandler(
 						return (state?.envRevision ?? 0) !== revision;
 					}),
 				);
-				// A Compose app's services start afresh from their images: their
-				// data isn't kept yet (6.3), and images like PostgreSQL's can't
-				// start again on their own data without capabilities petri.
-				// drops.
+				// A Compose app's services start afresh from their images, with
+				// the definition of the build it runs (a service kept through a
+				// redeploy runs an earlier one); their storage is kept.
 				const compose = units.some((unit) => unit.service);
 				const fresh = recreate || compose || changed.some(Boolean);
 				if (fresh) {
@@ -330,8 +334,8 @@ export function deploymentStartHandler(
 
 /**
  * Removes what a deployment ran on: its route, containers (and a new
- * version being grown next to them), network and the images of all its
- * builds. Anything already gone is skipped. Returns its builds.
+ * version being grown next to them), network, volumes and the images of
+ * all its builds. Anything already gone is skipped. Returns its builds.
  */
 export async function removeApp(
 	{
@@ -358,6 +362,8 @@ export async function removeApp(
 	// (a redeploy).
 	await runtime.removeContainers(deploymentId);
 	await runtime.removeNetwork(deploymentId);
+	// Its scratch space: gone with the culture.
+	await runtime.removeVolumes(deploymentId);
 	const buildRows = await tx
 		.select({ id: builds.id, source: builds.source, services: builds.services })
 		.from(builds)

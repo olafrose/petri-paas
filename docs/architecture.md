@@ -608,6 +608,25 @@ dependencies, health checks, command, memory share) so that a start or
 restart doesn't read the file again. At most five services share
 1.5 GB of memory (`x-petri` sets a service's share).
 
+**Scratch storage.** Named volumes, a service's volumes of its own, and
+the paths `x-petri: storage` lists become volumes of the deployment
+(`petri-<id>-<key>`, labeled like its containers), sharing 1 GB
+equally (at most eight). A host path is refused unless `x-petri` lists
+its target; the host's files are never copied. Docker's local volumes
+have a size only on XFS with project quotas, so a petri. host keeps
+`/var/lib/docker/volumes` on such a filesystem (operations guide);
+where Docker answers that it has no quota support, a volume is a
+`tmpfs` of that size instead, which counts against the memory of the
+container writing it and is gone once no container mounts it. The
+build log says which. A new volume on disk gets the image's directory
+as Docker copies it, and is then given to the user the image runs as
+(an archive of one directory, extracted with `copyUIDGID`, so Docker
+resolves the user in the image). Volumes stay through stops, restarts
+and redeploys, and go when the deployment is deleted or expires; a
+successful build removes those it no longer uses. Storage is for
+trying and showing: there is no backup of it, and its data may be
+lost.
+
 ### 8.4 Build lifecycle
 
 ``` text
@@ -647,6 +666,17 @@ order of `depends_on`; one that another waits for with
 `service_healthy` needs a Docker health check (`healthcheck`), which
 the worker waits for. Stop, start, restart, delete, expiry, recovery
 and runtime logs act on all of a deployment's containers.
+
+A container with storage keeps three capabilities more:
+`DAC_OVERRIDE` and `FOWNER`, because images like PostgreSQL's set up
+their data directory as root before switching users, which fails on a
+directory that already belongs to that user (the second start on kept
+data); and `KILL`, so the init process can pass a stop signal to a
+process that switched users (without it, `tini` gives up and the
+database is killed rather than shut down). All three are Docker
+defaults and act only inside the container. `DAC_READ_SEARCH`, which
+would also do, is not granted: it opens `open_by_handle_at`, the
+classic way out of a container onto the host's filesystem.
 
 The runtime manager is responsible for:
 
@@ -871,6 +901,16 @@ ones start under the services' names and are health-checked, and the
 old ones are removed. The app is unreachable for those seconds. If the
 new batch fails, it is removed and the old one renamed back and
 started; if the worker dies meanwhile, recovery does the same.
+
+A pulled service with storage (a database) stays out of the switch: it
+keeps running, its image is tagged for the new build instead of being
+pulled again, and its container keeps the label of the build that
+created it (build ids are UUIDv7, so "the build it runs" is the latest
+label). Two databases on one volume, or a new major version on old
+data, would corrupt it, so a build that changes the image of such a
+service while its data exists fails, in any status; changes to its
+other keys apply at its next start or restart, which recreates it from
+the latest build.
 
 ------------------------------------------------------------------------
 

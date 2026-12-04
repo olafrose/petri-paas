@@ -106,10 +106,11 @@ services:
         condition: service_healthy
     stop_grace_period: 40s
 
-  # The worker's only access to Docker. Allows the containers, images and
-  # networks APIs; exec, volumes, build, system and everything else are
-  # blocked. It filters by API section, not by request content: the worker
-  # itself fixes every container's security settings.
+  # The worker's only access to Docker. Allows the containers, images,
+  # networks and volumes APIs (volumes: the cultures' scratch space); exec,
+  # build, system and everything else are blocked. It filters by API
+  # section, not by request content: the worker itself fixes every
+  # container's security settings.
   docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
     restart: unless-stopped
@@ -118,6 +119,7 @@ services:
       CONTAINERS: 1
       IMAGES: 1
       NETWORKS: 1
+      VOLUMES: 1
       POST: 1
       ALLOW_START: 1
       ALLOW_STOP: 1
