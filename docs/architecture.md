@@ -101,10 +101,10 @@ own VM, separate from the petri. host, and remains responsible for:
 
 NPM is configured once, by hand, with two static proxy hosts:
 
-  Proxy host            Forwards to
-  --------------------- ---------------------------------------------
-  `petri.example.com`   petri. web interface on the petri. host
-  `*.app.example.com`   petri. edge proxy on the petri. host
+  |Proxy host            |Forwards to                             |
+  |--------------------- |----------------------------------------|
+  |`petri.example.com`   |petri. web interface on the petri. host |
+  |`*.app.example.com`   |petri. edge proxy on the petri. host    |
 
 petri. does not create, change or remove NPM proxy hosts at runtime.
 Routing individual previews is handled by the petri. edge proxy (see
@@ -117,11 +117,11 @@ holds no NPM credentials.
 
 Example domain structure:
 
-  Purpose              Domain
-  -------------------- --------------------------------------
-  Main application     `petri.example.com`
-  Preview deployment   `experiment-name.app.example.com`
-  Additional preview   `another-experiment.app.example.com`
+  |Purpose              |Domain                                
+  |-------------------- |-------------------------------------|
+  |Main application     |`petri.example.com`                  |
+  |Preview deployment   |`experiment-name.app.example.com`    |
+  |Additional preview   |`another-experiment.app.example.com` |
 
 DNS records:
 
@@ -209,41 +209,20 @@ separate physical machines in the MVP.
 
 ### 4.2 Main components
 
-  -----------------------------------------------------------------------
-  Component                           Responsibility
-  ----------------------------------- -----------------------------------
-  Web UI                              Dashboard, experiment gallery,
-                                      project details and settings
-
-  REST API                            Authentication, validation and
-                                      public application interface
-
-  Deployment Orchestrator             Coordinates deployment state
-                                      transitions
-
-  Worker                              Executes builds, deployment actions
-                                      and cleanup jobs
-
-  Build Engine                        Retrieves source and produces
-                                      container images
-
-  Runtime Manager                     Creates, starts, stops and removes
-                                      containers
-
-  Proxy Manager                       Registers and removes preview
-                                      routes on the edge proxy
-
-  Edge Proxy                          Routes `*.app` hostnames to
-                                      application containers
-
-  PostgreSQL                          Persistent application data, job
-                                      queue (pg-boss) and change
-                                      notifications
-
-  Docker Engine                       Runs application containers
-
-  NPM (separate VM)                   Public reverse proxy and TLS
-                                      termination
+ 
+  |Component                           |Responsibility                                    |
+  |----------------------------------- |-----------------------------------|
+  |Web UI                              |Dashboard, experiment gallery,<br>project details and settings|
+  |REST API                            |Authentication, validation and<br>public application interface|
+  |Deployment Orchestrator             |Coordinates deployment state<br>transitions|
+  |Worker                              |Executes builds, deployment actions<br>and cleanup jobs|
+  |Build Engine                        |Retrieves source and produces<br>container images|
+  |Runtime Manager                     |Creates, starts, stops and removes<br>containers|
+  |Proxy Manager                       |Registers and removes preview<br>routes on the edge proxy|
+  |Edge Proxy                          |Routes `*.app` hostnames to<br>application containers|
+  |PostgreSQL                          |Persistent application data, job<br>queue (pg-boss) and change<br>notifications|
+  |Docker Engine                       |Runs application containers|
+  |NPM (separate VM)                   |Public reverse proxy and TLS<br>termination|
   -----------------------------------------------------------------------
 
 The frontend, API and worker should be separate deployable services,
@@ -256,42 +235,20 @@ even if they initially run on the same host.
 The implementation uses TypeScript on Node.js across the application.
 The reasons for each choice are recorded in section 5.2.
 
-  -----------------------------------------------------------------------
-  Layer                   Technology              Purpose
-  ----------------------- ----------------------- -----------------------
-  Frontend                Next.js + TypeScript    Web interface
-
-  Backend                 Fastify + Zod           REST API and
-                                                  orchestration
-
-  Database                PostgreSQL              Persistent state
-
-  ORM                     Drizzle                 Database access and
-                                                  migrations
-
-  Queue                   pg-boss (on             Background jobs
-                          PostgreSQL)             
-
-  Authentication          Better Auth             Admin login, sessions,
-                                                  later OIDC
-
-  Edge proxy              Caddy                   Preview routing
-
-  Container runtime       Docker Engine API       Container lifecycle
-                          (dockerode, via a       
-                          socket proxy)           
-
-  Image building          BuildKit (standalone    Dockerfile builds
-                          buildkitd)              
-
-  Automatic builds        Paketo Buildpacks, run  Applications without
-                          inside BuildKit         Dockerfiles
-                                                  
-
-  API documentation       OpenAPI / Swagger       API contract
-
-  Streaming updates       Server-Sent Events      Deployment events and
-                          (SSE)                   live status
+  |Layer                   |Technology              |Purpose|
+  |----------------------- |----------------------- |-----------------------|
+  |Frontend                |Next.js + TypeScript    |Web interface|
+  |Backend                 |Fastify + Zod           |REST API and orchestration|
+  |Database                |PostgreSQL              |Persistent state|
+  |ORM                     |Drizzle                 |Database access and migrations|
+  |Queue                   |pg-boss (on PostgreSQL) |Background jobs|
+  |Authentication          |Better Auth              |Admin login, sessions, later OIDC|
+  |Edge proxy              |Caddy                    |Preview routing|
+  |Container runtime       |Docker Engine API<br>(dockerode, via a socket proxy)     |Container lifecycle|
+  |Image building          |BuildKit (standalone buildkitd)   |Dockerfile builds|
+  |Automatic builds        |Paketo Buildpacks, run inside BuildKit |Applications without Dockerfiles|
+  |API documentation       |OpenAPI / Swagger       |API contract|
+  |Streaming updates       |Server-Sent Events (SSE)     |Deployment events and live status|
   -----------------------------------------------------------------------
 
 ### 5.1 Architectural principle: adapters
@@ -463,52 +420,52 @@ duplicating project metadata.
 
 #### Project
 
-  Field         Description
-  ------------- ---------------------------
-  id            Unique identifier
-  name          Display name
-  slug          Stable project identifier
-  description   Short explanation
-  notes         Personal lab notes
-  visibility    Public or private
-  created_at    Creation timestamp
-  updated_at    Last modification
+  |Field         |Description|
+  |------------- |---------------------------|
+  |id            |Unique identifier|
+  |name          |Display name|
+  |slug          |Stable project identifier|
+  |description   |Short explanation|
+  |notes         |Personal lab notes|
+  |visibility    |Public or private|
+  |created_at    |Creation timestamp|
+  |updated_at    |Last modification|
 
 #### Deployment
 
-  Field              Description
-  ------------------ ---------------------------------------------
-  id                 Unique identifier
-  project_id         Parent project
-  name               Deployment display name
-  subdomain          Unique preview subdomain
-  source_type        Git or ZIP
-  source_reference   Repository and revision or upload reference
-  status             Current deployment status
-  image_id           Built image reference
-  container_id       Runtime container reference
-  route_id           Edge proxy route reference
-  internal_port      Application HTTP port
-  lifecycle_mode     Temporary or permanent
-  expires_at         Expiration timestamp, nullable
-  created_at         Creation timestamp
-  updated_at         Last modification
+  |Field              |Description
+  |------------------ |---------------------------------------------|
+  |id                 |Unique identifier|
+  |project_id         |Parent project|
+  |name               |Deployment display name|
+  |subdomain          |Unique preview subdomain|
+  |source_type        |Git or ZIP|
+  |source_reference   |Repository and revision or upload reference|
+  |status             |Current deployment status|
+  |image_id           |Built image reference|
+  |container_id       |Runtime container reference|
+  |route_id           |Edge proxy route reference|
+  |internal_port      |Application HTTP port|
+  |lifecycle_mode     |Temporary or permanent|
+  |expires_at         |Expiration timestamp, nullable|
+  |created_at         |Creation timestamp|
+  |updated_at         |Last modification|
 
 #### Build
 
-  Field           Description
-  --------------- -------------------------
-  id              Unique identifier
-  deployment_id   Related deployment
-  status          Build status
-  source          What it builds (ref or archive)
-  commit          Git commit built
-  provider        Dockerfile or buildpack
-  started_at      Start timestamp
-  finished_at     Completion timestamp
-  image_id        Resulting image
-  log_reference   Build log reference
-  error_message   Failure summary
+  |Field           |Description|
+  |--------------- |-------------------------|
+  |id              |Unique identifier|
+  |deployment_id   |Related deployment|
+  |status          |Build status|
+  |source          |What it builds (ref or archive)|
+  |commit          |Git commit built|
+  |provider        |Dockerfile or buildpack|
+  |started_at      |Start timestamp|
+  |finished_at     |Completion timestamp|
+  |image_id        |Resulting image|
+  |log_reference   |Build log reference|
+  |error_message   |Failure summary|
 
 #### Additional entities
 
@@ -886,30 +843,30 @@ All endpoints are versioned under `/api/v1`.
 
 ### 12.1 Projects
 
-  Method   Endpoint          Purpose
-  -------- ----------------- -----------------
-  POST     `/projects`       Create project
-  GET      `/projects`       List projects
-  GET      `/projects/:id`   Project details
-  PATCH    `/projects/:id`   Update project
-  DELETE   `/projects/:id`   Delete project
+  |Method   |Endpoint          |Purpose|
+  |-------- |----------------- |-----------------|
+  |POST     |`/projects`       |Create project|
+  |GET      |`/projects`       |List projects|
+  |GET      |`/projects/:id`   |Project details|
+  |PATCH    |`/projects/:id`   |Update project|
+  |DELETE   |`/projects/:id`   |Delete project|
 
 ### 12.2 Deployments
 
-  Method   Endpoint                      Purpose
-  -------- ----------------------------- ----------------------------
-  POST     `/deployments`                Create deployment from Git
-  POST     `/deployments/upload`         Create deployment from ZIP
-  GET      `/deployments`                List deployments
-  GET      `/deployments/:id`            Deployment details
-  POST     `/deployments/:id/redeploy`   Rebuild and redeploy
-  POST     `/deployments/:id/upload`     Redeploy with a new ZIP
-  GET      `/deployments/:id/builds`     List its builds
-  POST     `/deployments/:id/stop`       Stop deployment
-  POST     `/deployments/:id/start`      Start deployment
-  DELETE   `/deployments/:id`            Delete deployment
-  GET      `/deployments/:id/logs`       Retrieve logs
-  GET      `/deployments/:id/events`     Stream deployment events
+  |Method   |Endpoint                      |Purpose|
+  |-------- |----------------------------- |----------------------------|
+  |POST     |`/deployments`                |Create deployment from Git|
+  |POST     |`/deployments/upload`         |Create deployment from ZIP|
+  |GET      |`/deployments`                |List deployments|
+  |GET      |`/deployments/:id`            |Deployment details|
+  |POST     |`/deployments/:id/redeploy`   |Rebuild and redeploy|
+  |POST     |`/deployments/:id/upload`     |Redeploy with a new ZIP|
+  |GET      |`/deployments/:id/builds`     |List its builds|
+  |POST     |`/deployments/:id/stop`       |Stop deployment|
+  |POST     |`/deployments/:id/start`      |Start deployment|
+  |DELETE   |`/deployments/:id`            |Delete deployment|
+  |GET      |`/deployments/:id/logs`       |Retrieve logs|
+  |GET      |`/deployments/:id/events`     |Stream deployment events|
 
 ### 12.3 Example Git deployment request
 
@@ -1355,70 +1312,30 @@ intervention.
 The following decisions should be resolved before or during
 implementation.
 
-  -----------------------------------------------------------------------
-  Topic                   Current proposal        Status
-  ----------------------- ----------------------- -----------------------
-  Product name            petri.                  Decided
-
-  Product purpose         Personal lab notebook   Decided
-                          and public app showcase 
-
-  Main audience           Owner, with public      Decided
-                          visitors                
-
-  Preview access          Public by default       Decided
-
-  Existing reverse proxy  Keep NPM                Decided
-
-  NPM location            Separate VM from the    Decided
-                          petri. host             
-
-  Preview routing         Static NPM wildcard     Decided
-                          host forwarding to a    
-                          petri. edge proxy       
-
-  Edge proxy              Caddy, configured via   Decided (5.2)
-                          its admin API           
-
-  Source types            Git and ZIP             Decided
-
-  Build strategy          Dockerfile first,       Proposed
-                          buildpacks fallback     
-
-  Lifecycle               Temporary and permanent Decided
-
-  Target server           x86-64-v3 VM on Proxmox Decided
-
-  Code hosting and CI     GitHub + GitHub Actions Decided
-
-  Frontend                Next.js                 Decided (5.2)
-
-  Backend                 Fastify + Zod           Decided (5.2)
-
-  Database                PostgreSQL + Drizzle    Decided (5.2)
-
-  Job queue               pg-boss on PostgreSQL   Decided (5.2)
-
-  Private Git access      Public repositories     Proposed
-                          only in the MVP; deploy 
-                          keys and/or tokens      
-                          later                   
-
-  Screenshot generation   Uploaded image in the   Proposed
-                          MVP; automatic          
-                          screenshots later       
-
-  Build isolation         Separate VM/host in a   Recommended
-                          later phase             
-
-  Authentication          Public gallery without  Decided
-                          login; admin login via  
-                          Better Auth (password   
-                          now, OIDC later);       
-                          scoped API keys         
-
-  License                 AGPL-3.0-or-later       Decided
-  -----------------------------------------------------------------------
+  |Topic                   |Current proposal                                           |Status
+  |----------------------- |---------------------------------------------------------- |-----------------------
+  |Product name            |petri.                                                     |Decided
+  |Product purpose         |Personal lab notebook<br>and public app showcase           |Decided
+  |Main audience           |Owner, with public visitors                                |Decided
+  |Preview access          |Public by default                                          |Decided
+  |Existing reverse proxy  |Keep NPM                                                   |Decided
+  |NPM location            |Separate VM from the petri. host                           |Decided
+  |Preview routing         |Static NPM wildcard host<br>forwarding to a petri. edge proxy |Decided
+  |Edge proxy              |Caddy, configured via its<br>admin API                        |Decided (5.2)
+  |Source types            |Git and ZIP                                                |Decided
+  |Build strategy          |Dockerfile first,<br>buildpacks fallback                      |Proposed
+  |Lifecycle               |Temporary and permanent                                    |Decided
+  |Target server           |x86-64-v3 VM on Proxmox                                    |Decided
+  |Code hosting and CI     |GitHub + GitHub Actions                                    |Decided
+  |Frontend                |Next.js                                                    |Decided (5.2)
+  |Backend                 |Fastify + Zod                                              |Decided (5.2)
+  |Database                |PostgreSQL + Drizzle                                       |Decided (5.2)
+  |Job queue               |pg-boss on PostgreSQL                                      |Decided (5.2)
+  |Private Git access      |Public repositories only in the MVP;<br>deploy keys and/or tokens later |Proposed
+  |Screenshot generation   |Uploaded image in the MVP;<br>automatic screenshots later     |Proposed
+  |Build isolation         |Separate VM/host in a later<br>phase                          |Recommended
+  |Authentication          |Public gallery without login;<br>admin login via Better Auth<br>(password now, OIDC later);<br>scoped API keys  |Decided
+  |License                 |AGPL-3.0-or-later       |Decided
 
 ------------------------------------------------------------------------
 
