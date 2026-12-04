@@ -97,9 +97,10 @@ scripts/probe-egress.sh            # checks what apps and builds can reach
 The probe exits non-zero if something private is reachable. Add
 listening machines from your LAN that must stay unreachable, e.g. the
 router and NPM's admin UI: `PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81"`.
-On the production stack, point it at its build network:
-`PROBE_BUILD_NETWORK=petri_build`. Docker requires the firewall once it
-is installed: if the rules can't be loaded, Docker doesn't start.
+It finds the build network of the development or the production stack
+on its own (`PROBE_BUILD_NETWORK` names another). Docker requires the
+firewall once it is installed: if the rules can't be loaded, Docker
+doesn't start.
 
 ## Authentication
 
