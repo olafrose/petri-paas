@@ -1,10 +1,19 @@
 import { BuildError, SourceError } from "@petri/build-engine";
+import { type Database, deployments, type Transaction } from "@petri/database";
+import {
+	DeploymentNotFoundError,
+	maskSecrets,
+	openEnv,
+	type SecretBox,
+	UnknownSecretKeyError,
+} from "@petri/deployment-core";
 import {
 	type DockerRuntime,
 	type HealthCheckResult,
 	LimitsNotEnforcedError,
 	waitForHealthy,
 } from "@petri/runtime";
+import { eq } from "drizzle-orm";
 
 /*
  * Running and checking a deployment's app: shared by the jobs that start
@@ -135,4 +144,78 @@ async function waitForAddress(
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
 	throw new StepFailure("The app's container did not get a network address");
+}
+
+/** What an app is started with: its settings, as they are now. */
+export interface AppSettings {
+	env: Record<string, string>;
+	/** The secret values in `env`, to mask in the app's output. */
+	secrets: string[];
+	/** The settings' revision (`deployments.envRevision`). */
+	revision: number;
+}
+
+/**
+ * The deployment's current settings, with its secrets decrypted. Read
+ * right before a container is created, so a change made during a build
+ * is in it.
+ */
+export async function appSettings(
+	db: Database | Transaction,
+	box: SecretBox,
+	deploymentId: string,
+): Promise<AppSettings> {
+	const [row] = await db
+		.select({ env: deployments.env, revision: deployments.envRevision })
+		.from(deployments)
+		.where(eq(deployments.id, deploymentId));
+	if (!row) throw new DeploymentNotFoundError(deploymentId);
+	try {
+		return { ...openEnv(row.env, box), revision: row.revision };
+	} catch (error) {
+		throw new StepFailure(
+			error instanceof UnknownSecretKeyError
+				? "A secret setting was encrypted with a key the server no longer has; set it again"
+				: "A secret setting can't be decrypted; set it again",
+		);
+	}
+}
+
+/**
+ * The secret values of the deployment's settings, to mask in its output.
+ * Best effort: a secret that can't be decrypted can't have reached the
+ * app either.
+ */
+export async function secretValues(
+	db: Database | Transaction,
+	box: SecretBox,
+	deploymentId: string,
+): Promise<string[]> {
+	const [row] = await db
+		.select({ env: deployments.env })
+		.from(deployments)
+		.where(eq(deployments.id, deploymentId));
+	const values: string[] = [];
+	for (const entry of row?.env ?? []) {
+		if (!entry.secret) continue;
+		try {
+			values.push(box.decrypt(entry.name, entry.sealed));
+		} catch {
+			// See above.
+		}
+	}
+	return values;
+}
+
+/** The app's last lines of output, with its secrets masked. */
+export async function lastOutput(
+	runtime: DockerRuntime,
+	deploymentId: string,
+	secrets: readonly string[],
+	container?: string,
+): Promise<string> {
+	const output = await runtime
+		.logs(deploymentId, 50, container)
+		.catch(() => "");
+	return maskSecrets(output, secrets);
 }

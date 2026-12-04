@@ -115,6 +115,18 @@ export const GUIDE_ENDPOINTS: GuideEndpoint[] = [
 		text: "Build again from a new ZIP archive",
 	},
 	{
+		method: "PUT",
+		path: "/api/v1/deployments/:id/env",
+		access: { scope: "deploy:update" },
+		text: "Replace its settings (environment variables, secrets)",
+	},
+	{
+		method: "POST",
+		path: "/api/v1/deployments/:id/restart",
+		access: { scope: "deploy:update" },
+		text: "Restart with the current settings, no build",
+	},
+	{
 		method: "POST",
 		path: "/api/v1/deployments/:id/stop",
 		access: { scope: "deploy:update" },
@@ -285,6 +297,13 @@ curl -X POST ${api}/deployments/upload \\
 - \`build.args\`: a Dockerfile's build arguments, stored in the image,
   so never put secrets there; for buildpacks, their settings (e.g.
   \`{"BP_NODE_VERSION": "22"}\`).
+- \`env\`: the app's **settings**, environment variables of its
+  container: \`[{"name": "GREETING", "value": "hello"},
+  {"name": "WEATHER_KEY", "value": "<key>", "secret": true}]\`. A
+  **secret** is stored encrypted, never shown again (its \`value\` reads
+  \`null\`), and masked as \`***\` in the app's output. \`PORT\` and
+  names starting with \`PETRI_\` are petri.'s. With a ZIP archive,
+  \`env\` goes into \`settings\`.
 - Check \`GET ${api}/settings\` before uploading: it lists the size,
   time and memory limits.
 
@@ -303,7 +322,8 @@ curl -si "${api}/deployments/<id>?wait=60" \\
 Every answer about a culture (also the one that created it) has an
 \`ETag\` header, which changes with \`status\`, \`latestBuild\`, and
 \`name\` or \`url\` when the culture is renamed or moved, and
-\`lifecycleMode\` or \`expiresAt\` when its lifetime changes. Send
+\`lifecycleMode\` or \`expiresAt\` when its lifetime changes, and
+\`envPending\` when its settings wait for a restart. Send
 the last one you got as \`If-None-Match\`: the answer comes as soon as
 the culture differs from it, with the new state and a new \`ETag\`, or
 after a minute as **304** (nothing changed; ask again). Keep the
@@ -349,11 +369,23 @@ address; don't grow a new culture for each change.
 One build at a time: a redeploy while one is queued or running answers
 409. \`GET ${api}/deployments/<id>/builds\` lists them all.
 
+**Settings** change without a build. \`PUT ${api}/deployments/<id>/env\`
+with \`{"env": [...]}\` replaces them all; to keep a secret you don't
+know, send it as \`{"name": "WEATHER_KEY", "secret": true}\`, without a
+value. The app gets them when its container is created next:
+\`envPending\` is \`true\` until then.
+\`POST ${api}/deployments/<id>/restart\` does that for a ready culture
+(it goes through \`deploying\` and \`health_check\` again, and is
+unreachable for those seconds); \`start\` does it for a stopped one,
+and every build does.
+
 ## Ground rules
 
 - Every culture's address can be **opened by anyone who knows it**.
-  Don't deploy secrets, private data or anything that must not be
-  public.
+  Don't deploy private data or anything that must not be public.
+- Secrets (API keys for a demo's services) go into \`env\` with
+  \`"secret": true\`: never into the source, a Dockerfile, build
+  arguments or a commit. The app must not show them on its pages.
 - Apps can reach the public internet, not the owner's network.
 - Delete or stop only cultures you created in this session, unless your
   user asks otherwise.

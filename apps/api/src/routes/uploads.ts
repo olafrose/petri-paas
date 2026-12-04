@@ -49,6 +49,7 @@ export const uploadRoutes: FastifyPluginAsync<UploadOptions> = async (
 		db,
 		jobs,
 		previewBaseUrl,
+		secrets,
 		uploadsDir,
 		maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
 		zipLimits = DEFAULT_ZIP_LIMITS,
@@ -62,7 +63,8 @@ export const uploadRoutes: FastifyPluginAsync<UploadOptions> = async (
 			// handler answer "unexpected field" instead of a generic limit error.
 			files: 2,
 			fields: 2,
-			fieldSize: 64 * 1024,
+			// Settings, with the app's (at most 64 KB) and JSON around them.
+			fieldSize: 128 * 1024,
 			parts: 4,
 		},
 	});
@@ -99,7 +101,7 @@ export const uploadRoutes: FastifyPluginAsync<UploadOptions> = async (
 				{ name: "settings", parse: parseSettings },
 				(uploadId, settings) =>
 					createDeployment(
-						{ db, jobs, previewBaseUrl },
+						{ db, jobs, previewBaseUrl, secrets },
 						{
 							project: settings.project,
 							name: settings.name ?? "upload",
@@ -111,6 +113,7 @@ export const uploadRoutes: FastifyPluginAsync<UploadOptions> = async (
 							},
 							build: settings.build,
 							lifecycle: settings.lifecycle,
+							env: settings.env,
 						},
 					),
 			);
@@ -163,7 +166,7 @@ export const uploadRoutes: FastifyPluginAsync<UploadOptions> = async (
 
 			const result = await receiveArchive(request, store, null, (uploadId) =>
 				redeployDeployment(
-					{ db, jobs, previewBaseUrl },
+					{ db, jobs, previewBaseUrl, secrets },
 					id,
 					{ uploadId },
 					request.principal,

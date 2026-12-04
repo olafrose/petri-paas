@@ -51,6 +51,9 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
       PREVIEW_BASE_URL: ${PREVIEW_BASE_URL:?Set PREVIEW_BASE_URL}
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET}
+      # Encrypts the apps' secrets; the worker decrypts them. Unset: apps
+      # can't have secrets.
+      SECRETS_KEY: ${SECRETS_KEY:-}
       # Requests arrive from NPM through the web container on the internal
       # network; both pass on the visitor's address.
       TRUST_PROXY: ${PETRI_SUBNET:-172.31.250.0/24},${NPM_ADDRESS:-}
@@ -88,6 +91,7 @@ services:
       EDGE_ADMIN_SOCKET: /run/petri-edge/admin.sock
       EDGE_CONTAINER: petri-edge
       EDGE_TRUSTED_PROXIES: ${NPM_ADDRESS:-}
+      SECRETS_KEY: ${SECRETS_KEY:-}
     networks: [internal, build, docker]
     volumes:
       - uploads:/var/lib/petri/uploads

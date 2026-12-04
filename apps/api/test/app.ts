@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CreatedApiKey, Scope } from "@petri/contracts";
 import { EventListener } from "@petri/database";
 import { useTestDatabase } from "@petri/database/testing";
+import { SecretBox } from "@petri/deployment-core";
 import { JobQueue } from "@petri/jobs";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, beforeEach, inject } from "vitest";
@@ -13,6 +14,8 @@ import { setOwner } from "../src/auth/owner.ts";
 
 export const publicUrl = "http://localhost:3000";
 export const previewBaseUrl = "https://app.example.com";
+/** The tests' secret key: 32 bytes of 7. */
+export const secretKey = Buffer.alloc(32, 7);
 export const owner = {
 	email: "owner@example.com",
 	name: "Owner",
@@ -57,6 +60,7 @@ export function useTestApp() {
 			uploads: { uploadsDir, maxUploadBytes: 1024 * 1024 },
 			publicUrl,
 			previewBaseUrl,
+			secrets: new SecretBox([secretKey]),
 		});
 		await app.ready();
 	});

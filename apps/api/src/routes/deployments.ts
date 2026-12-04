@@ -16,7 +16,9 @@ import {
 	redeployBody,
 	TTL_HOURS,
 	type UpdateDeploymentBody,
+	type UpdateEnvBody,
 	updateDeploymentBody,
+	updateEnvBody,
 } from "@petri/contracts";
 import {
 	builds,
@@ -38,8 +40,14 @@ import {
 	canPerform,
 	changeStatus,
 	type DeploymentAction,
+	describeEnvChange,
+	type EnvInput,
+	EnvInputError,
 	previewUrl,
 	recordBuildEvent,
+	type SecretBox,
+	sealEnv,
+	visibleEnv,
 } from "@petri/deployment-core";
 import type { JobName, JobQueue } from "@petri/jobs";
 import { and, asc, desc, eq, gt, inArray, type SQL } from "drizzle-orm";
@@ -70,7 +78,15 @@ export interface DeploymentDeps {
 	jobs: JobQueue;
 	/** Previews are served at <subdomain>.<this URL's host>. */
 	previewBaseUrl: string;
+	/** Seals apps' secrets; without a key, secrets are refused. */
+	secrets: SecretBox;
 }
+
+/** Actions refused while a build is queued or running. */
+const ONE_BUILD_AT_A_TIME: readonly DeploymentAction[] = [
+	"redeploy",
+	"restart",
+];
 
 function toDeployment(
 	row: DeploymentRow,
@@ -92,11 +108,15 @@ function toDeployment(
 		},
 		lifecycleMode: row.lifecycleMode,
 		expiresAt: row.expiresAt?.toISOString() ?? null,
+		env: visibleEnv(row.env),
+		// Containers from before settings existed ran with none.
+		envPending:
+			(row.status === "ready" || row.status === "stopped") &&
+			(row.runningEnvRevision ?? 0) !== row.envRevision,
 		latestBuild: build ? toBuild(row, build) : null,
-		// One build at a time: no redeploy while one is queued or running.
 		actions: availableActions(row.status).filter(
 			(action) =>
-				action !== "redeploy" ||
+				!ONE_BUILD_AT_A_TIME.includes(action) ||
 				(build?.status !== "queued" && build?.status !== "running"),
 		),
 		createdAt: row.createdAt.toISOString(),
@@ -124,8 +144,9 @@ function toBuild(row: DeploymentRow, build: BuildRow): BuildSummary {
  * The deployment's entity tag: it changes with the status or the latest
  * build (a new one, its status, the commit a Git build fetched, or what
  * builds it), what someone following a build waits for, and with its
- * name, address or lifetime: a 304 must not leave anyone with an old URL
- * or expiry. Weak, since other fields may change under the same tag.
+ * name, address, lifetime or settings waiting for a restart: a 304 must
+ * not leave anyone with an old URL or expiry. Weak, since other fields
+ * may change under the same tag.
  */
 export function followTag(deployment: Deployment): string {
 	const build = deployment.latestBuild;
@@ -139,6 +160,7 @@ export function followTag(deployment: Deployment): string {
 		deployment.url,
 		deployment.lifecycleMode,
 		deployment.expiresAt,
+		deployment.envPending,
 	]);
 	const hash = createHash("sha256").update(state).digest("base64url");
 	return `W/"${hash.slice(0, 16)}"`;
@@ -230,6 +252,23 @@ export interface NewDeployment {
 	source: DeploymentSource;
 	build: CreateDeploymentBody["build"];
 	lifecycle: CreateDeploymentBody["lifecycle"];
+	env: readonly EnvInput[];
+}
+
+/** The settings to store, or 400 with what is wrong. */
+function sealedEnv(
+	secrets: SecretBox,
+	input: readonly EnvInput[],
+	existing: DeploymentRow["env"],
+) {
+	try {
+		return sealEnv(input, existing, secrets);
+	} catch (error) {
+		if (error instanceof EnvInputError) {
+			throw new ApiError(400, "validation_failed", error.message);
+		}
+		throw error;
+	}
 }
 
 /**
@@ -238,9 +277,10 @@ export interface NewDeployment {
  * that wasn't saved.
  */
 export async function createDeployment(
-	{ db, jobs, previewBaseUrl }: DeploymentDeps,
+	{ db, jobs, previewBaseUrl, secrets }: DeploymentDeps,
 	input: NewDeployment,
 ): Promise<Deployment> {
+	const env = sealedEnv(secrets, input.env, []);
 	const expiresAt =
 		input.lifecycle.mode === "temporary"
 			? new Date(Date.now() + input.lifecycle.ttlHours * HOUR_MS)
@@ -266,6 +306,7 @@ export async function createDeployment(
 					internalPort: input.build.port ?? null,
 					lifecycleMode: input.lifecycle.mode,
 					expiresAt,
+					env,
 				})
 				.returning();
 			if (!row) throw new Error("insert returned no row");
@@ -321,6 +362,11 @@ const ACTIONS: Record<
 		message: "Starting the app",
 		done: "started",
 	},
+	restart: {
+		job: "deployment.start",
+		message: "Restarting the app with its current settings",
+		done: "restarted",
+	},
 	delete: { job: "deployment.delete", message: "Deleting", done: "deleted" },
 };
 
@@ -349,12 +395,19 @@ async function performAction(
 				`A deployment that is "${current.status}" cannot be ${ACTIONS[action].done}`,
 			);
 		}
+		if (ONE_BUILD_AT_A_TIME.includes(action)) {
+			await refuseWhileBuilding(tx, deploymentId);
+		}
 
 		await changeStatus(tx, deploymentId, actionTarget(action), {
 			message: ACTIONS[action].message,
 			data: { action, requestedBy: requestedBy(principal) },
 		});
-		await jobs.send(ACTIONS[action].job, { deploymentId }, { transaction: tx });
+		await jobs.send(
+			ACTIONS[action].job,
+			{ deploymentId, ...(action === "restart" && { recreate: true }) },
+			{ transaction: tx },
+		);
 		const [updated] = await tx
 			.select()
 			.from(deployments)
@@ -363,6 +416,26 @@ async function performAction(
 	});
 	const latest = await latestBuilds(db, [row.id]);
 	return toDeployment(row, latest.get(row.id), previewBaseUrl);
+}
+
+/** 409 while a build of the deployment is queued or running. */
+async function refuseWhileBuilding(tx: Transaction, deploymentId: string) {
+	const [running] = await tx
+		.select({ id: builds.id })
+		.from(builds)
+		.where(
+			and(
+				eq(builds.deploymentId, deploymentId),
+				inArray(builds.status, ["queued", "running"]),
+			),
+		);
+	if (running) {
+		throw new ApiError(
+			409,
+			"conflict",
+			"A build of this deployment is already running; wait for it to end",
+		);
+	}
 }
 
 /** Gone, or on the way: nothing about them changes any more. */
@@ -531,6 +604,64 @@ function lifecycleChange(
 	};
 }
 
+/**
+ * Replaces the deployment's settings. They reach the app when its
+ * container is created next: a restart, a start after a stop, or a
+ * build. The history names what changed, never values.
+ */
+export async function updateEnv(
+	{ db, previewBaseUrl, secrets }: DeploymentDeps,
+	deploymentId: string,
+	body: UpdateEnvBody,
+	principal: Principal | null,
+): Promise<Deployment> {
+	const row = await withTransaction(db, async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(deployments)
+			.where(eq(deployments.id, deploymentId))
+			.for("update");
+		if (!current) throw new ApiError(404, "not_found", "Deployment not found");
+		if (UNCHANGEABLE.includes(current.status)) {
+			throw new ApiError(
+				409,
+				"conflict",
+				`A deployment that is "${current.status}" cannot be changed`,
+			);
+		}
+		const env = sealedEnv(secrets, body.env, current.env);
+		const message = describeEnvChange(current.env, env);
+		const [updated] = await tx
+			.update(deployments)
+			.set({ env, envRevision: current.envRevision + 1 })
+			.where(eq(deployments.id, deploymentId))
+			.returning();
+		if (!updated) throw new Error("update returned no row");
+		const [event] = await tx
+			.insert(deploymentEvents)
+			.values({
+				deploymentId,
+				type: "settings",
+				message,
+				data: {
+					names: env.map((entry) => entry.name),
+					requestedBy: requestedBy(principal),
+				},
+			})
+			.returning({ id: deploymentEvents.id });
+		if (!event) throw new Error("insert returned no row");
+		await publishEvent(tx, {
+			type: "deployment.settings",
+			deploymentId,
+			eventId: event.id,
+			message,
+		});
+		return updated;
+	});
+	const latest = await latestBuilds(db, [row.id]);
+	return toDeployment(row, latest.get(row.id), previewBaseUrl);
+}
+
 /** What a redeploy changes: the Git ref, or the archive (ZIP). */
 export type RedeployChange =
 	| { ref?: string | undefined }
@@ -565,22 +696,7 @@ export async function redeployDeployment(
 				`A deployment that is "${current.status}" cannot be redeployed`,
 			);
 		}
-		const [running] = await tx
-			.select({ id: builds.id })
-			.from(builds)
-			.where(
-				and(
-					eq(builds.deploymentId, deploymentId),
-					inArray(builds.status, ["queued", "running"]),
-				),
-			);
-		if (running) {
-			throw new ApiError(
-				409,
-				"conflict",
-				"A build of this deployment is already running; wait for it to end",
-			);
-		}
+		await refuseWhileBuilding(tx, deploymentId);
 
 		const [build] = await tx
 			.insert(builds)
@@ -769,6 +885,7 @@ export const deploymentRoutes: FastifyPluginAsyncZod<
 				},
 				build: body.build,
 				lifecycle: body.lifecycle,
+				env: body.env,
 			});
 			reply.header("location", `/api/v1/deployments/${created.id}`);
 			return sendDeployment(reply, 201, created);
@@ -1006,6 +1123,61 @@ export const deploymentRoutes: FastifyPluginAsyncZod<
 				deps,
 				request.params.id,
 				{ ref: request.body?.ref },
+				request.principal,
+			);
+			return sendDeployment(reply, 202, result);
+		},
+	);
+
+	app.put(
+		"/deployments/:id/env",
+		{
+			config: { access: { scope: "deploy:update" } },
+			schema: {
+				tags,
+				summary: "Replace a deployment's settings",
+				description: [
+					"The app's environment variables: send all of them; any not sent are removed. Each is `{name, value, secret}`. A secret is stored encrypted and never shown again (its `value` reads `null`); its value is masked as `***` in the app's output. To keep a secret without knowing it, send it with `secret: true` and no `value`.",
+					"",
+					"`PORT` and names starting with `PETRI_` are petri.'s. Culture URLs are public: demo data only.",
+					"",
+					"Settings reach the app when its container is created next: `envPending` says they haven't yet. `restart` applies them to a `ready` deployment, `start` to a `stopped` one, and every build does. Not for deployments that are `deleting` or `deleted`: 409.",
+				].join("\n"),
+				params: idParams,
+				body: updateEnvBody,
+				response: {
+					200: deployment,
+					400: errorResponse,
+					404: errorResponse,
+					409: errorResponse,
+				},
+			},
+		},
+		async (request, reply) => {
+			const result = await updateEnv(
+				deps,
+				request.params.id,
+				request.body,
+				request.principal,
+			);
+			return sendDeployment(reply, 200, result);
+		},
+	);
+
+	app.post(
+		"/deployments/:id/restart",
+		{
+			config: { access: { scope: "deploy:update" } },
+			schema: actionSchema(
+				"Restart a deployment with its current settings",
+				"Replaces the app's container with a new one from the same image, with the current settings, and health-checks it: `deploying`, `health_check`, then `ready` (or `failed`). No build; the app is unreachable for those seconds, and files it wrote inside its container are gone. Only from `ready`, and not while a build is queued or running (409).",
+			),
+		},
+		async (request, reply) => {
+			const result = await performAction(
+				deps,
+				request.params.id,
+				"restart",
 				request.principal,
 			);
 			return sendDeployment(reply, 202, result);

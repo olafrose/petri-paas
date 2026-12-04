@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { Button, Field } from "../../../../components/notebook/index.tsx";
 import { apiSend } from "../../../../lib/client-api.ts";
+import { type EnvRow, envInput } from "../../../../lib/env.ts";
 import styles from "../../dashboard.module.css";
+import { EnvEditor } from "../env-editor.tsx";
 
 type Source = "git" | "zip";
 
@@ -26,6 +28,7 @@ export function DeployForm({
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [fields, setFields] = useState<Record<string, string>>({});
+	const [env, setEnv] = useState<EnvRow[]>([]);
 
 	async function onSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -47,6 +50,7 @@ export function DeployForm({
 				mode === "permanent"
 					? { mode }
 					: { mode, ttlHours: Number(text("ttlHours") ?? 48) },
+			env: envInput(env),
 		};
 
 		setPending(true);
@@ -267,6 +271,8 @@ export function DeployForm({
 					its history stays. Extend it on its page.
 				</span>
 			</fieldset>
+
+			<EnvEditor rows={env} onChange={setEnv} errors={fields} />
 
 			{error && (
 				<p role="alert" className={styles.error}>

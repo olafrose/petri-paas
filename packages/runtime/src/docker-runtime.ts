@@ -6,6 +6,8 @@ export const LABELS = {
 	managed: "dev.petri.managed",
 	deployment: "dev.petri.deployment",
 	build: "dev.petri.build",
+	/** The deployment's settings revision the container was created with. */
+	envRevision: "dev.petri.env-revision",
 } as const;
 
 export interface ResourceLimits {
@@ -44,6 +46,8 @@ export interface ContainerSpec {
 	/** Network from `ensureNetwork`. */
 	network: string;
 	env?: Record<string, string>;
+	/** The revision of the deployment's settings that `env` comes from. */
+	envRevision?: number;
 	limits?: Partial<ResourceLimits>;
 }
 
@@ -62,6 +66,8 @@ export interface ContainerState {
 	oomKilled: boolean;
 	error: string;
 	buildId: string | null;
+	/** Null for containers from before settings existed. */
+	envRevision: number | null;
 	/** How often Docker restarted it since it was last started. */
 	restartCount: number;
 	/** "no" until the app passed its health check, then "unless-stopped". */
@@ -266,7 +272,12 @@ export class DockerRuntime {
 	async createContainer(spec: ContainerSpec): Promise<string> {
 		const name = spec.name ?? containerName(spec.deploymentId);
 		const existing = await this.inspectContainer(name);
-		if (existing?.buildId === spec.buildId) return existing.id;
+		if (
+			existing?.buildId === spec.buildId &&
+			existing.envRevision === (spec.envRevision ?? null)
+		) {
+			return existing.id;
+		}
 		if (existing) await this.removeContainerNamed(name);
 
 		const request = createBody(spec);
@@ -401,6 +412,7 @@ export class DockerRuntime {
 			oomKilled: body.State.OOMKilled,
 			error: body.State.Error,
 			buildId: body.Config.Labels?.[LABELS.build] ?? null,
+			envRevision: parseRevision(body.Config.Labels?.[LABELS.envRevision]),
 			restartCount: body.RestartCount,
 			restartPolicy: body.HostConfig.RestartPolicy.Name,
 			addresses: Object.fromEntries(
@@ -509,6 +521,12 @@ export interface ManagedResource {
 	buildId: string | null;
 }
 
+function parseRevision(label: string | undefined): number | null {
+	if (label === undefined) return null;
+	const revision = Number(label);
+	return Number.isInteger(revision) ? revision : null;
+}
+
 /** `petri/<deployment id>:<build id>` (see the worker's `imageName`). */
 const IMAGE_TAG = /^petri\/([0-9a-f-]{36}):([0-9a-f-]{36})$/;
 
@@ -524,6 +542,9 @@ export function createBody(spec: ContainerSpec) {
 			[LABELS.managed]: "true",
 			[LABELS.deployment]: spec.deploymentId,
 			[LABELS.build]: spec.buildId,
+			...(spec.envRevision !== undefined && {
+				[LABELS.envRevision]: String(spec.envRevision),
+			}),
 		},
 		HostConfig: {
 			NetworkMode: spec.network,

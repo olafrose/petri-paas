@@ -36,6 +36,7 @@ import {
 	vi,
 } from "vitest";
 import { testEdge, viaEdge } from "../../test/edge.ts";
+import { testSecrets } from "../../test/secrets.ts";
 import { syncRoutes } from "../route-sync.ts";
 import { imageName } from "./app-runtime.ts";
 import { deploymentRouteHandler } from "./deployment-route.ts";
@@ -99,6 +100,7 @@ beforeAll(async () => {
 		Object.fromEntries(REPOS.map((repo) => [repo, { Dockerfile: site("v1") }])),
 	);
 	settings = {
+		secrets: testSecrets,
 		workspaceDir: join(base, "workspaces"),
 		logsDir: join(base, "logs"),
 		uploadsDir: join(base, "uploads"),

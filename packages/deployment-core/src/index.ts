@@ -1,4 +1,22 @@
+export {
+	describeEnvChange,
+	type EnvInput,
+	EnvInputError,
+	envKeyIds,
+	openEnv,
+	sealEnv,
+	visibleEnv,
+} from "./env.ts";
 export { previewHostname, previewUrl } from "./preview.ts";
+export {
+	MIN_MASKED_LENGTH,
+	maskSecrets,
+	SECRET_KEY_BYTES,
+	SecretBox,
+	sealedKeyId,
+	secretKeyId,
+	UnknownSecretKeyError,
+} from "./secrets.ts";
 export {
 	ACTIVE_STATUSES,
 	actionTarget,

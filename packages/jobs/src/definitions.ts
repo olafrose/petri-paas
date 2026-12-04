@@ -42,9 +42,16 @@ export const jobs = {
 			deleteAfterSeconds: 7 * 24 * 60 * 60,
 		},
 	},
-	/** Starts a stopped app again and health-checks it; no rebuild. */
+	/**
+	 * Starts a stopped app again and health-checks it; no rebuild. Its
+	 * container is created anew if its settings changed, or always with
+	 * `recreate` (a restart).
+	 */
 	"deployment.start": {
-		data: z.object({ deploymentId: z.uuid() }),
+		data: z.object({
+			deploymentId: z.uuid(),
+			recreate: z.boolean().optional(),
+		}),
 		queue: {
 			// A failed start fails the deployment; the retry covers a worker
 			// that died mid-job.

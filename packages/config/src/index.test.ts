@@ -5,6 +5,7 @@ import {
 	commonSchema,
 	databaseSchema,
 	loadConfig,
+	secretsSchema,
 } from "./index.ts";
 
 const schema = commonSchema.extend(databaseSchema.shape);
@@ -79,4 +80,38 @@ describe("loadConfig", () => {
 			expect((error as Error).message).not.toContain(secret);
 		}
 	});
+});
+
+describe("SECRETS_KEY", () => {
+	const first = Buffer.alloc(32, 1).toString("base64");
+	const second = Buffer.alloc(32, 2).toString("base64");
+
+	test("unset: no keys", () => {
+		expect(loadConfig(secretsSchema, {}).SECRETS_KEY).toEqual([]);
+	});
+
+	test("a list of keys, in order", () => {
+		const { SECRETS_KEY } = loadConfig(secretsSchema, {
+			SECRETS_KEY: `${first}, ${second}`,
+		});
+		expect(SECRETS_KEY.map((key) => key[0])).toEqual([1, 2]);
+	});
+
+	test.each([
+		Buffer.alloc(16).toString("base64"),
+		"not base64 at all, but long enough to be 32 bytes!!",
+	])(
+		"refuses a key that isn't 32 bytes in base64, without showing it",
+		(bad) => {
+			try {
+				loadConfig(secretsSchema, { SECRETS_KEY: `${first},${bad}` });
+				expect.unreachable();
+			} catch (error) {
+				expect((error as ConfigError).issues).toEqual([
+					"SECRETS_KEY: Key 2 is not 32 bytes in base64 (generate one with: openssl rand -base64 32)",
+				]);
+				expect((error as Error).message).not.toContain(bad);
+			}
+		},
+	);
 });

@@ -97,6 +97,15 @@ export interface BuildOptions {
 	args: Record<string, string>;
 }
 
+/**
+ * One of an app's settings: an environment variable of its container.
+ * A secret's value is stored only encrypted (see deployment-core's
+ * SecretBox). Stored as JSON, in the order the owner gave them.
+ */
+export type StoredEnvEntry =
+	| { name: string; secret: false; value: string }
+	| { name: string; secret: true; sealed: string };
+
 /** A project's preview image, stored in the uploads volume. Stored as JSON. */
 export interface ProjectImage {
 	/** Found from the file's content, never from its name. */
@@ -159,6 +168,15 @@ export const deployments = pgTable(
 		imageId: text(),
 		containerId: text(),
 		routeId: text(),
+		/** The app's settings, applied when its container is created. */
+		env: jsonb().$type<StoredEnvEntry[]>().notNull().default([]),
+		/** Counts changes of `env`, so the worker knows what an app runs with. */
+		envRevision: integer().notNull().default(0),
+		/**
+		 * The `envRevision` the deployment's container was created with.
+		 * Null without a container.
+		 */
+		runningEnvRevision: integer(),
 		/** Application HTTP port. Null means detect it from the image. */
 		internalPort: integer(),
 		lifecycleMode: lifecycleMode().notNull(),

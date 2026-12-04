@@ -1160,6 +1160,19 @@ protocols and reachable destinations should be restricted.
 -   Secrets must not be included in public project metadata or gallery
     responses.
 
+**Apps' secrets** (6.1): a culture's settings (`env`) are environment
+variables of its container; some are secret. Secret values are sealed
+with AES-256-GCM, the setting's name authenticated with them, under a
+key from `SECRETS_KEY`: a list, whose first key encrypts and the rest
+only decrypt, so the key can be changed (`reencrypt-secrets`). The API
+seals them and never returns them; only the worker decrypts them, to
+create the container, and masks them in the app's output (runtime logs
+and the build log's last lines). The history names changed settings,
+never values. A secret is in the container's configuration, which only
+the worker reads (through the socket proxy), and in the app's process:
+an app can always show its own secret, so culture URLs stay public and
+the guide says to keep secrets off the app's pages.
+
 ### 15.4 Public versus private access
 
 Public preview access is intentional.

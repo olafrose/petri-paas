@@ -96,7 +96,7 @@ describe("actions", () => {
 		["building", ["delete"]],
 		["deploying", ["delete"]],
 		["health_check", ["delete"]],
-		["ready", ["stop", "redeploy", "delete"]],
+		["ready", ["stop", "restart", "redeploy", "delete"]],
 		["stopped", ["start", "redeploy", "delete"]],
 		["failed", ["redeploy", "delete"]],
 		["expired", ["redeploy", "delete"]],
@@ -107,7 +107,13 @@ describe("actions", () => {
 	});
 
 	test("every offered action is an allowed transition", () => {
-		const actions: DeploymentAction[] = ["stop", "start", "redeploy", "delete"];
+		const actions: DeploymentAction[] = [
+			"stop",
+			"start",
+			"restart",
+			"redeploy",
+			"delete",
+		];
 		for (const status of ALL) {
 			for (const action of actions) {
 				if (canPerform(action, status)) {

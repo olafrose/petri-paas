@@ -27,9 +27,12 @@ import type { Logger } from "pino";
 import type { EdgeRouting } from "../edge-routing.ts";
 import { routableNow } from "../route-sync.ts";
 import {
+	type AppSettings,
+	appSettings,
 	checkHealth,
 	choosePort,
 	imageName,
+	lastOutput,
 	ownerMessage,
 	StepFailure,
 } from "./app-runtime.ts";
@@ -46,7 +49,7 @@ import type { DeploymentRunSettings } from "./deployment-run.ts";
 
 export type DeploymentActionSettings = Pick<
 	DeploymentRunSettings,
-	"logsDir" | "uploadsDir" | "workerContainer" | "health"
+	"logsDir" | "uploadsDir" | "workerContainer" | "health" | "secrets"
 >;
 
 interface Deps {
@@ -107,6 +110,10 @@ export function deploymentStopHandler(
  * on its first start: deploying → health_check → ready, or failed with
  * the reason. The app's output on a failed start goes to the log of the
  * build it runs; its container is kept, stopped.
+ *
+ * If the settings changed since the container was created, or for a
+ * restart (`recreate`, from ready), a new container from the same image
+ * replaces it: settings are fixed when a container is created.
  */
 export function deploymentStartHandler(
 	deps: Deps,
@@ -114,10 +121,11 @@ export function deploymentStartHandler(
 	const { db, runtime, edge, settings } = deps;
 
 	return async (job) => {
-		const { deploymentId } = job.data;
+		const { deploymentId, recreate = false } = job.data;
 		const log = deps.log.child({ deploymentId });
 		let current: DeploymentStatus | undefined;
 		let published = false;
+		let app: AppSettings | undefined;
 		let buildLog: WriteStream | undefined;
 		const note = (line: string) => buildLog?.write(`[petri] ${line}\n`);
 
@@ -147,7 +155,36 @@ export function deploymentStartHandler(
 					join(settings.logsDir, `${container.buildId}.log`),
 					{ flags: "a", mode: 0o640 },
 				);
-				note("Starting the app again");
+				app = await appSettings(tx, settings.secrets, deploymentId);
+				// Containers from before settings existed ran with none.
+				if (recreate || (container.envRevision ?? 0) !== app.revision) {
+					note(
+						recreate
+							? "Restarting the app with its current settings"
+							: "The settings changed: starting a new container with them",
+					);
+					// A restart comes from ready: still routed to the old one.
+					await edge.unpublish(deploymentId);
+					await runtime.removeContainer(deploymentId);
+					const containerId = await runtime.createContainer({
+						deploymentId,
+						buildId: container.buildId,
+						image: imageName(deploymentId, container.buildId),
+						network: await runtime.ensureNetwork(deploymentId),
+						env: app.env,
+						envRevision: app.revision,
+					});
+					await tx
+						.update(deployments)
+						.set({
+							containerId,
+							routeId: null,
+							runningEnvRevision: app.revision,
+						})
+						.where(eq(deployments.id, deploymentId));
+				} else {
+					note("Starting the app again");
+				}
 				const [build] = await tx
 					.select({ port: builds.port })
 					.from(builds)
@@ -184,7 +221,11 @@ export function deploymentStartHandler(
 				job.signal,
 			);
 			if (!healthy.healthy) {
-				const output = await runtime.logs(deploymentId, 50).catch(() => "");
+				const output = await lastOutput(
+					runtime,
+					deploymentId,
+					app?.secrets ?? [],
+				);
 				if (output)
 					buildLog?.write(`[petri] Last output of the app:\n${output}`);
 				throw new StepFailure(healthy.reason);

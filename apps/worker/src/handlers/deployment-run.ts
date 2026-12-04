@@ -15,6 +15,7 @@ import {
 	type DeploymentStatus,
 	deployments,
 } from "@petri/database";
+import type { SecretBox } from "@petri/deployment-core";
 import {
 	changeStatus,
 	DeploymentNotFoundError,
@@ -37,10 +38,12 @@ import type { Logger } from "pino";
 import type { EdgeRouting, Routable } from "../edge-routing.ts";
 import { routableNow } from "../route-sync.ts";
 import {
+	appSettings,
 	imageName as buildImageName,
 	checkHealth,
 	choosePort,
 	type HealthSettings,
+	lastOutput,
 	ownerMessage,
 	StepFailure,
 } from "./app-runtime.ts";
@@ -53,6 +56,8 @@ export interface DeploymentRunSettings extends HealthSettings {
 	buildkitHost: string;
 	buildctlPath: string;
 	buildTimeoutMs?: number;
+	/** Decrypts the apps' secret settings. */
+	secrets: SecretBox;
 	/** For tests: options passed through to the Git fetch. */
 	git?: Partial<GitFetchOptions>;
 }
@@ -215,11 +220,14 @@ async function runQueued(run: Run) {
 		created.image = true;
 		const network = await runtime.ensureNetwork(deploymentId);
 		created.network = true;
+		const app = await appSettings(db, run.settings.secrets, deploymentId);
 		const containerId = await runtime.createContainer({
 			deploymentId,
 			buildId,
 			image: workspace.imageName,
 			network,
+			env: app.env,
+			envRevision: app.revision,
 		});
 		created.container = true;
 		await runtime.start(deploymentId);
@@ -229,7 +237,7 @@ async function runQueued(run: Run) {
 			`Waiting for the app to answer on port ${port}`,
 			{
 				message: "",
-				updates: { imageId, containerId },
+				updates: { imageId, containerId, runningEnvRevision: app.revision },
 			},
 		);
 		const healthy = await checkHealth(
@@ -241,7 +249,7 @@ async function runQueued(run: Run) {
 			run.job.signal,
 		);
 		if (!healthy.healthy) {
-			const output = await runtime.logs(deploymentId, 50).catch(() => "");
+			const output = await lastOutput(runtime, deploymentId, app.secrets);
 			if (output) note(`Last output of the app:\n${output}`);
 			throw new StepFailure(healthy.reason);
 		}
@@ -360,12 +368,15 @@ async function runNextToReady(run: Run) {
 		created.image = true;
 		// The network exists while the deployment is ready; if it was
 		// deleted meanwhile, creating the container fails, as it should.
+		const app = await appSettings(db, settings.secrets, deploymentId);
 		await runtime.createContainer({
 			deploymentId,
 			buildId,
 			name: next,
 			image: workspace.imageName,
 			network,
+			env: app.env,
+			envRevision: app.revision,
 		});
 		created.container = true;
 		await runtime.startContainer(next);
@@ -383,7 +394,7 @@ async function runNextToReady(run: Run) {
 			watch.signal,
 		);
 		if (!healthy.healthy) {
-			const output = await runtime.logs(deploymentId, 50, next).catch(() => "");
+			const output = await lastOutput(runtime, deploymentId, app.secrets, next);
 			if (output) note(`Last output of the app:\n${output}`);
 			throw new StepFailure(healthy.reason);
 		}
@@ -418,6 +429,7 @@ async function runNextToReady(run: Run) {
 					source: run.source,
 					imageId,
 					containerId: container?.id ?? null,
+					runningEnvRevision: app.revision,
 					routeId,
 				})
 				.where(eq(deployments.id, deploymentId));

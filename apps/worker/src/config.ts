@@ -1,7 +1,12 @@
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commonSchema, databaseSchema, previewSchema } from "@petri/config";
+import {
+	commonSchema,
+	databaseSchema,
+	previewSchema,
+	secretsSchema,
+} from "@petri/config";
 import { z } from "zod";
 
 const dataDir = (name: string) => join(tmpdir(), `petri-${name}`);
@@ -21,6 +26,7 @@ const repoEdgeSocket = new URL(
 export const workerConfigSchema = commonSchema
 	.extend(databaseSchema.shape)
 	.extend(previewSchema.shape)
+	.extend(secretsSchema.shape)
 	.extend({
 		/** Uploaded ZIP archives (shared with the API). */
 		UPLOADS_DIR: z.string().default(dataDir("uploads")),

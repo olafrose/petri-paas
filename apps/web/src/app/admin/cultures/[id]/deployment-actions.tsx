@@ -49,7 +49,7 @@ export function DeploymentActions({
 		router.refresh();
 	}
 
-	async function run(action: "stop" | "start" | "delete") {
+	async function run(action: "stop" | "start" | "restart" | "delete") {
 		if (
 			action === "delete" &&
 			!window.confirm(
@@ -98,6 +98,15 @@ export function DeploymentActions({
 			{actions.includes("start") && (
 				<Button onClick={() => run("start")} disabled={pending !== null}>
 					{pending === "start" ? "Starting…" : "Start"}
+				</Button>
+			)}
+			{actions.includes("restart") && (
+				<Button
+					variant="secondary"
+					onClick={() => run("restart")}
+					disabled={pending !== null}
+				>
+					{pending === "restart" ? "Restarting…" : "Restart"}
 				</Button>
 			)}
 			{actions.includes("stop") && (
