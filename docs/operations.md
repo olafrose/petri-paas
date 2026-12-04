@@ -169,7 +169,6 @@ one; that also signs out all sessions.
 ## 5. Check the firewall
 
 ```bash
-PROBE_BUILD_NETWORK=petri_build \
 PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81" \
 scripts/probe-egress.sh
 ```

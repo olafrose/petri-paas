@@ -7,8 +7,8 @@
 # Run on a petri. host with the Docker CLI (development, CI, production):
 #   scripts/probe-egress.sh
 # Build steps are checked through BuildKit on its network:
-#   PROBE_BUILD_NETWORK  Docker network of buildkitd (default: petri-dev_build;
-#                        production: petri_build)
+#   PROBE_BUILD_NETWORK  Docker network of buildkitd (default: the development
+#                        stack's petri-dev_build, else production's petri_build)
 #   PROBE_BUILDKIT_ADDR  buildkitd's address on it (tcp://buildkitd:1234)
 #   PROBE_SKIP_BUILD=1   check apps only
 #   PROBE_LAN_TARGETS    other machines that must be unreachable, as
@@ -20,7 +20,20 @@
 # failed connection means blocked, not just closed.
 set -eu
 
-BUILD_NETWORK=${PROBE_BUILD_NETWORK:-petri-dev_build}
+BUILD_NETWORK=${PROBE_BUILD_NETWORK:-}
+if [ -z "$BUILD_NETWORK" ] && [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
+	for network in petri-dev_build petri_build; do
+		if docker network inspect "$network" >/dev/null 2>&1; then
+			BUILD_NETWORK=$network
+			break
+		fi
+	done
+	if [ -z "$BUILD_NETWORK" ]; then
+		echo "No build network found (petri-dev_build or petri_build): is the stack" >&2
+		echo "running? Set PROBE_BUILD_NETWORK, or PROBE_SKIP_BUILD=1 to check apps only." >&2
+		exit 1
+	fi
+fi
 BUILDKIT_ADDR=${PROBE_BUILDKIT_ADDR:-tcp://buildkitd:1234}
 BUILDKIT_IMAGE=moby/buildkit:v0.34.2-rootless
 PROBE_IMAGE=busybox:1.37
