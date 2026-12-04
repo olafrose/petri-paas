@@ -269,23 +269,105 @@ says which step failed and why. Delete the test app with
 
 ## Upgrading
 
+CI publishes images for every merge to `main`, tagged `main` and
+`sha-<commit>` (the first 7 characters), a few minutes after the merge.
+An update moves both the checkout (Compose file, Caddy and firewall
+config) and the images to the same commit.
+
+### With the script
+
 ```bash
 cd /opt/petri
-git pull                        # Compose file, Caddy and firewall config
+scripts/update.sh --check       # what would change; changes nothing
+scripts/update.sh               # update to the latest main
+```
+
+It shows the incoming changes and what needs attention: settings new
+in `.env.example` that your `.env` lacks, database migrations, firewall
+changes, and changed [version notes](#version-notes). Then, after you
+confirm:
+
+1. pulls the new images (if that fails, nothing changed: CI may not
+   have published them yet),
+2. backs up the database to `~/petri-backups` (`PETRI_BACKUP_DIR`),
+3. moves the checkout and sets `PETRI_TAG=sha-<commit>` in `.env`,
+4. starts the stack and waits until every service is healthy
+   (migrations run when the API starts),
+5. if the firewall changed, reinstalls it (`sudo`) and runs
+   `scripts/probe-egress.sh` (set `PROBE_LAN_TARGETS` as in step 5).
+
+It ends with the command to roll back. `-y` skips the question.
+
+### By hand
+
+```bash
+cd /opt/petri
+git fetch
+git log --first-parent --oneline HEAD..origin/main      # what's new
+git diff HEAD origin/main -- .env.example               # new settings?
+git diff --stat HEAD origin/main -- infrastructure/firewall scripts/install-firewall.sh
+mkdir -p ~/petri-backups && chmod 700 ~/petri-backups
+docker compose exec -T postgres pg_dump -U petri petri | gzip > ~/petri-backups/petri-$(date +%F-%H%M).sql.gz
+git pull
+# in .env: PETRI_TAG=sha-<first 7 characters of `git rev-parse HEAD`>
 docker compose pull
-docker compose up -d            # migrations run when the API starts
-sudo scripts/install-firewall.sh   # if infrastructure/firewall changed
+docker compose up -d --wait     # migrations run when the API starts
+sudo scripts/install-firewall.sh   # if the firewall changed, then step 5
 ```
 
 Without options, `install-firewall.sh` keeps the access rules from the
 first installation and applies the rest atomically.
 
-**Since 6.1** apps can have settings and secrets. Add `SECRETS_KEY` to
-`.env` (`openssl rand -base64 32`) before upgrading; without it, apps
-can't have secrets, and everything else works as before.
+### Checking what runs
 
-To pin a version, set `PETRI_TAG=sha-<commit>` in `.env` (tags are on
-the GHCR package pages); `PETRI_TAG=main` follows `main`.
+```bash
+docker compose ps                                     # all running, healthy
+for s in api worker web; do
+  docker inspect -f "$s {{index .Config.Labels \"org.opencontainers.image.revision\"}}" \
+    "$(docker compose ps -q $s)"
+done                                                  # the commit of each image
+git log -1 --oneline                                  # the checkout
+```
+
+All three images and the checkout should name the same commit.
+
+### Rolling back
+
+```bash
+git log --first-parent --oneline -10 origin/main    # pick a commit
+scripts/update.sh <commit>
+```
+
+By hand: `git checkout <commit>`, set `PETRI_TAG=sha-<commit>` in
+`.env`, `docker compose pull && docker compose up -d --wait`. Versions
+from before `scripts/update.sh` don't have it; to update again, `git
+checkout main` first.
+
+Migrations aren't undone. Usually the old version runs fine on the newer
+database (migrations mostly add columns and tables). If it doesn't,
+restore the backup taken before the update; anything changed since is
+lost:
+
+```bash
+docker compose stop api worker web
+docker compose exec -T postgres dropdb -U petri petri
+docker compose exec -T postgres createdb -U petri petri
+gunzip -c ~/petri-backups/<backup>.sql.gz |
+  docker compose exec -T postgres psql -q -U petri -d petri -v ON_ERROR_STOP=1
+docker compose up -d --wait
+```
+
+### Pinning
+
+`scripts/update.sh` pins the version it installs (`PETRI_TAG=sha-<commit>`),
+so a stray `docker compose pull` changes nothing. `PETRI_TAG=main`
+instead follows `main` on every pull, independently of the checkout.
+
+### Version notes
+
+**6.1** Apps can have settings and secrets. Add `SECRETS_KEY` to `.env`
+(`openssl rand -base64 32`) before upgrading; without it, apps can't
+have secrets, and everything else works as before.
 
 ## Day to day
 
