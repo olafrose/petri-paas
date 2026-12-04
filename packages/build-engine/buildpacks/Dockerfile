@@ -12,7 +12,7 @@
 # Builder and run image belong together (same stack, Ubuntu Noble).
 # Kept up to date by Dependabot.
 
-FROM paketobuildpacks/ubuntu-noble-builder:0.0.236 AS build
+FROM paketobuildpacks/ubuntu-noble-builder:0.0.237 AS build
 USER root
 RUN mkdir -p /workspace /layers /out/cnb/process && \
 	chown -R cnb:cnb /workspace /layers /out
@@ -52,7 +52,7 @@ RUN set -e; \
 	chmod 755 /out/cnb/start; \
 	echo "Start command: process \"$type\""
 
-FROM paketobuildpacks/ubuntu-noble-run:0.0.166
+FROM paketobuildpacks/ubuntu-noble-run:0.0.167
 # Owned by the build user, as the exporter does: the app (another user,
 # in the same group) can read its files but not change them.
 COPY --from=build --chown=1001:1001 /layers /layers
