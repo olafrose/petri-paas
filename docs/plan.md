@@ -14,11 +14,11 @@ acceptance criteria pass and CI is green.
 
 ## Environments
 
-  Environment    Machine                       Architecture   Purpose
-  -------------- ----------------------------- -------------- ----------------------------
-  Development    Proxmox VM, 4 vCPU, 8 GB RAM  amd64          Coding, unit and integration tests
-  CI             GitHub Actions runners        amd64          Checks, tests, image builds
-  Production     Proxmox VM (x86-64-v3)        amd64          petri. host
+  |Environment    |Machine                       |Architecture   |Purpose
+  |-------------- |----------------------------- |-------------- |----------------------------
+  |Development    |Proxmox VM, 4 vCPU, 8 GB RAM  |amd64          |Coding, unit and integration tests
+  |CI             |GitHub Actions runners        |amd64          |Checks, tests, image builds
+  |Production     |Proxmox VM (x86-64-v3)        |amd64          |petri. host
 
 The development machine runs the services from
 `infrastructure/compose/dev.yml` (PostgreSQL, BuildKit, the Docker socket
@@ -175,19 +175,17 @@ Until then, deploy only your own repositories.
 
 Configurable later; these are the starting values.
 
-  Setting                       Default
-  ----------------------------- -------------------------------------
-  Git clone timeout             2 minutes
-  Repository size limit         500 MB
-  ZIP upload limit              100 MB compressed, 500 MB extracted,
-                                20,000 files
-  Build timeout                 15 minutes
-  Container memory              512 MB
-  Container CPU                 1 core
-  Container processes           256
-  Health check                  HTTP GET `/`, any status below 500;
-                                30 s grace, every 2 s, 60 s timeout
-  Temporary deployment TTL      48 hours
+  |Setting                       |Default
+  |----------------------------- |-------------------------------------
+  |Git clone timeout             |2 minutes
+  |Repository size limit         |500 MB
+  |ZIP upload limit              |100 MB compressed, 500 MB extracted,<br>20,000 files
+  |Build timeout                 |15 minutes
+  |Container memory              |512 MB
+  |Container CPU                 |1 core
+  |Container processes           |256
+  |Health check                  |HTTP GET `/`, any status below 500;<br>30 s grace, every 2 s, 60 s timeout
+  |Temporary deployment TTL      |48 hours
 
 ### 2.1 Deployment state machine
 
