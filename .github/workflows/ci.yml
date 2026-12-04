@@ -66,7 +66,10 @@ jobs:
       - name: Volumes with disk quotas
         run: |
           command -v mkfs.xfs || sudo apt-get install -y -q xfsprogs
-          sudo truncate -s 6G /mnt/docker-volumes.xfs
+          # Sparse: it takes only what is written. BuildKit's cache and
+          # PostgreSQL's data live here too.
+          df -h / /mnt
+          sudo truncate -s 40G /mnt/docker-volumes.xfs
           sudo mkfs.xfs -q /mnt/docker-volumes.xfs
           sudo systemctl stop docker.socket docker
           sudo mkdir -p /mnt/new-volumes
