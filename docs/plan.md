@@ -1025,17 +1025,79 @@ and a Python app into cultures that answer through the edge proxy.
     settings or secrets. Secrets need the storage and encryption review
     of phase 6, so both come there, together.
 
-## Phase 6 --- Hardening (outline)
+**Result:** cultures live as long as they should and grow again on
+request, coding assistants get their own access, and apps without a
+Dockerfile build with buildpacks.
 
--   Move builds to a separate VM.
--   Runtime environment variables and secrets for apps (deferred from
-    phase 5), with the secret encryption review.
--   Apps with several containers, from a Compose file (below). Needs the
-    runtime settings first.
--   OIDC configuration guide (e.g. Authentik).
--   Backup and restore procedures.
+## Phase 6 --- Hardening
 
-### Apps with several containers (outline)
+**Goal:** petri. runs apps that need settings, secrets or several
+containers, keeps builds away from the host that runs everything else,
+and can be restored after a loss.
+
+**Starting point:** phase 5 is done: cultures expire, redeploy, recover
+and grow from a Dockerfile or with buildpacks. Apps get only `PORT`;
+anything else must be baked into the image or the source, which suits
+demo data but not an API key for a demo. Each culture is one container.
+BuildKit runs on the petri. host, next to PostgreSQL and the control
+plane, with seccomp and AppArmor turned off (rootless BuildKit needs
+that). Backups are one `pg_dump` line in the operations guide. OIDC can
+be configured (`OIDC_*`) but has never been tried with a real provider.
+
+**Order:** 6.1 first: 6.2 needs runtime settings, and 6.6 must know what
+to back up. 6.2 and 6.3 are one feature in two pull requests. 6.4
+reviews the rules once several containers exist. 6.5 needs a VM from
+the owner and can move earlier if one is ready. 6.6 is last: it covers
+everything before it. 6.7 can come anytime.
+
+### 6.1 Runtime settings and secrets
+
+Apps get environment variables of their own, set per culture. Some are
+secrets (an API key for a demo's weather service).
+
+-   A culture's `env`: a list of `{name, value, secret}`. Names are
+    environment variable names; `PORT` and names starting with `PETRI_`
+    are refused. At most 100 entries and 64 KB in all.
+-   Secret values are encrypted at rest (AES-256-GCM) with a key from
+    the configuration (`SECRETS_KEY`, 32 random bytes, base64), which
+    `scripts/` can generate. The worker decrypts them only to create the
+    container. A key that is missing or wrong stops the worker from
+    starting, not a culture from running.
+-   Secret values are write-only: the API, the admin panel and the
+    history show the name and "set", never the value. Plain values are
+    shown. Neither ever appears in public responses (gallery, experiment
+    pages) or in petri.'s own logs. Runtime logs pass through a filter
+    that replaces secret values of six characters or more with `***`
+    (an app that prints its own secret should not hand it to every
+    reader of its logs, coding assistants included).
+-   API: `env` on creation, and `PUT /deployments/:id/env` (scope
+    `deploy:update`) replaces it. A secret sent without a value keeps
+    the stored one, so an assistant can change one setting without
+    knowing the others. Changes apply on the next start: the response
+    and the admin panel say so, and offer a restart.
+-   Restart: `POST /deployments/:id/restart` (scope `deploy:update`)
+    recreates the container from the same image with the current
+    settings, without a build. `start` does the same when the settings
+    changed while the culture was stopped (today it starts the old
+    container).
+-   Admin panel: a settings section on the culture page, with the
+    secrets as password fields. The guide (`/llms.txt`) explains `env`,
+    says that culture URLs are public, and that secrets belong in
+    `env`, never in the source.
+-   Build arguments stay as they are: build-time only, not secret.
+
+**Done when:** an app reads a plain value and a secret from its
+environment; the secret is stored encrypted (checked in the database),
+never returned, and masked in its runtime logs; a changed setting
+reaches the app after a restart (integration tests, end-to-end test
+for the form).
+
+**To decide** (owner): one key, or a list so the key can be changed
+without losing the secrets (new secrets with the first, old ones still
+read with the others; a script re-encrypts). Proposed: a list from the
+start; it costs little now and much later.
+
+### 6.2 Apps with several containers
 
 Some apps are several services: e.g. CMMS-Home is a Next.js `web`, a
 .NET `api` and PostgreSQL (`db`), described in a `docker-compose.yml`.
@@ -1043,6 +1105,10 @@ petri. stays a lab and a showroom, not a hosting platform: such a
 culture is for trying a version and showing it, and its data may be
 lost.
 
+-   `build.strategy` gains `compose` (and `auto` picks it when there is
+    a `compose.yaml`, `compose.yml`, `docker-compose.yaml` or
+    `docker-compose.yml` and no Dockerfile at the root; `build.compose`
+    names another file).
 -   petri. reads the Compose file as a description and creates the
     containers itself, each with the same fixed security settings as
     today. It never runs `docker compose`: that needs the whole Docker
@@ -1051,30 +1117,147 @@ lost.
     socket).
 -   Accepted: `build` (context, dockerfile, args), `image` (pulled),
     `command`, `entrypoint`, `environment` with literal values,
-    `depends_on` (start order) and `healthcheck`. Refused, with a clear
-    message: `privileged`, `network_mode`, `pid`, `ipc`, `cap_add`,
+    `depends_on` (start order, and `condition: service_healthy`) and
+    `healthcheck`. Refused, with a clear message naming the service and
+    the key: `privileged`, `network_mode`, `pid`, `ipc`, `cap_add`,
     `devices`, `security_opt`, host paths, `env_file` and `${VAR}`.
-    Host ports are ignored.
+    Host ports are ignored; other keys are ignored with a note in the
+    build log.
 -   Each service runs as `petri-<id>-<service>` on the culture's network,
     reachable by its service name (`db:5432` works as under Compose).
+    Services are built one after another, each under the build limits.
 -   One service is public: it gets the route and the health check. It
     is named in an `x-petri` section, or else is the one service no
-    other depends on.
--   Storage is temporary: named volumes and an `x-petri` list of paths
-    become per-culture scratch space, owned by the user the image runs
-    as, gone when the culture is deleted. Durable data is out of scope.
+    other depends on; otherwise the build fails and says to add
+    `x-petri`.
 -   Settings that are not in the file (e.g. the first administrator's
-    password) come from the runtime settings of this phase.
--   Limits: a memory budget per culture across its services, shown in
-    `GET /settings`.
--   Redeploy rebuilds the services built from source and keeps services
-    with storage (the database) running: two databases on one volume
-    would corrupt it.
--   To check early: PostgreSQL's image changes its data directory's
+    password) come from 6.1, per service (`env` entries gain an optional
+    `service`; without one they go to every service).
+-   Limits: a memory budget per culture (1.5 GB) shared by its services
+    (each gets its own limit from `x-petri`, or an equal share), at most
+    five services; both in `GET /settings`.
+-   Stop, start, delete, expiry, recovery and runtime logs act on all of
+    a culture's containers; logs get a service selector.
+-   Redeploy (as in 5.5, the old version answers until the new one is
+    healthy): all services are rebuilt and replaced. Storage is 6.3's.
+
+**Done when:** a test app of a web service and a PostgreSQL image
+(without storage yet) grows from a Compose file, answers at its preview
+address, and its database is reachable only from inside the culture
+(integration tests); a refused key fails the build with its message.
+
+### 6.3 Scratch storage
+
+-   Named volumes and an `x-petri` list of paths become per-culture
+    scratch space, owned by the user the image runs as, gone when the
+    culture is deleted or expires. Durable data is out of scope.
+-   Scratch space has a size limit (1 GB per culture). Docker volumes
+    have none of their own: to try first, a loop-mounted file per
+    culture, or the `local` driver with a size-limited `tmpfs` (counts
+    against memory) for small ones.
+-   Redeploy keeps services with storage (the database) running and
+    rebuilds only services built from source: two databases on one
+    volume would corrupt it. A changed image for such a service is
+    refused with a message (delete and grow the culture again).
+-   To check first: PostgreSQL's image changes its data directory's
     owner and permissions as root before switching users, which may need
-    a capability petri. drops today; and Docker volumes have no size
-    limit, so scratch space needs one of its own.
+    a capability petri. drops today (it keeps `CHOWN`, `SETUID`,
+    `SETGID` and `NET_BIND_SERVICE`; `chmod` on a directory root doesn't
+    own needs `FOWNER`). If so, it comes back only for services with
+    storage, and the review in 6.4 looks at it.
 
 **Done when:** CMMS-Home grows from its repository, with at most an
 `x-petri` section added to its Compose file, and its web interface
-works at the preview address; a redeploy keeps the database's data.
+works at the preview address; a redeploy keeps the database's data; a
+culture that writes past its scratch limit gets an error, not the
+host's disk.
+
+### 6.4 Review: network rules and limits
+
+A review with fixes, against architecture 15 and the shapes 6.1 to 6.3
+added.
+
+-   Network: probe from an app and from a build again (the 3.3 probe,
+    in CI where possible): LAN, the host, the NPM VM, metadata, IPv6,
+    DNS to the LAN resolver, other cultures' networks, the edge
+    proxy's admin socket. Decide whether apps may send mail (port 25 is
+    a common abuse target; proposed: blocked).
+-   Limits: disk is the gap. The writable layer of a container has no
+    size limit (overlay2 needs XFS with project quotas for one); images,
+    build cache and logs have theirs. Measure what a misbehaving app can
+    fill, and either limit it or have the worker watch the free space
+    and refuse new builds below a threshold.
+-   Also: PIDs and open files per container, the number of cultures
+    running at once, build concurrency, and how many requests the API
+    accepts from one key.
+-   Findings and decisions are recorded here; fixes are their own
+    commits in this task, or new tasks if large.
+
+**Done when:** the probe passes on the dev machine and in production,
+and each finding is fixed or recorded with a reason.
+
+### 6.5 Builds on a separate VM
+
+Architecture 16.2: builds move off the petri. host, so a build that
+escapes BuildKit (seccomp and AppArmor are off for it) lands on a VM
+with nothing else on it.
+
+-   A build VM (Proxmox, Debian, Docker) runs only `buildkitd`, with the
+    egress firewall of 3.3 for its build network, and accepts
+    connections only from the petri. host, with mutual TLS (certificates
+    made by a script in `scripts/`).
+-   The worker connects to it by `BUILDKIT_HOST` and the certificates;
+    the image archive comes back over that connection, as it does from
+    the local container now. Nothing else changes for the worker.
+-   Compose keeps a local BuildKit for development and for small
+    installations; the operations guide gains a section for the build
+    VM.
+-   The petri. host's firewall drops everything from the build VM except
+    the replies to the worker's connections.
+
+**Done when:** production builds run on the build VM, the petri. host
+has no BuildKit, and a build cannot reach the petri. host or the LAN
+(probe); the dev machine still builds locally.
+
+**To decide** (owner): the build VM's size (proposed: 2 vCPU, 4 GB RAM,
+40 GB disk) and whether builds of the dev machine go there too.
+
+### 6.6 Backup and restore
+
+-   `scripts/backup.sh`: a consistent `pg_dump`, the uploads and build
+    logs volumes, and the configuration (`.env` with `SECRETS_KEY`) into
+    one dated archive, with a retention count. Run by a systemd timer
+    on the petri. host.
+-   `scripts/restore.sh`: into a fresh installation, stopped; then the
+    stack starts and recovery (5.6) finds that no app exists. Images
+    and containers are not backed up: the operations guide says to
+    redeploy the cultures, or a `--redeploy` flag of the restore does it
+    for the ones that were ready.
+-   The operations guide: what is backed up, where to keep the archive
+    (off the VM), how the Proxmox backups (vzdump) relate, and that a
+    lost `SECRETS_KEY` means re-entering secrets.
+
+**Done when:** on the dev machine, a backup restored into an empty
+installation shows the same experiments, cultures, history, previews
+and logs, and a redeployed culture answers with its secrets.
+
+### 6.7 OIDC with Authentik
+
+-   Try the `OIDC_*` configuration against Authentik and fix what fails.
+    Sign-up stays disabled: the OIDC account must sign in to the
+    existing owner, matched by its verified email.
+-   The operations guide: create the provider and application in
+    Authentik (redirect URI, scopes), set the variables, and keep the
+    password login as a way back in.
+
+**Done when:** the owner signs in with Authentik in production, and an
+Authentik user who is not the owner is refused.
+
+**To decide** (owner): whether Authentik runs in the homelab already
+and can be used from the dev machine for the tests.
+
+### Not in this phase
+
+-   Private Git repositories (deploy keys, tokens): still open in
+    architecture 19.
+-   Automatic screenshots for previews.
