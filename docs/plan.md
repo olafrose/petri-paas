@@ -1154,6 +1154,38 @@ lost.
 address, and its database is reachable only from inside the culture
 (integration tests); a refused key fails the build with its message.
 
+**Decided** (building it; the owner took the choices): `image:`
+services are pulled through BuildKit, as a build of `FROM <image>`, so
+the pull goes through the build network's rules (no registry on a
+private address) and the image is tagged and cleaned up like a built
+one (`petri/<id>/<service>:<build>`). Each service is built or pulled
+within the build timeout (15 minutes), so a deploy job may now live 90
+minutes, and recovery waits that long before calling a build
+interrupted. Services reach each other by their names, which can't
+point to two batches on one network: a redeploy of a Compose app
+builds everything while the old batch answers, then, holding the
+culture's lock, stops the old containers (kept as `<name>.old`),
+starts the new ones and checks them; the app is unreachable for those
+seconds. If the new batch fails, it is removed and the old one starts
+again. A redeploy between one container and a Compose file takes the
+same way. The culture's settings win over the Compose file's
+`environment`, and its `build.args` reach every built service. The
+service name `next` is reserved; names are lower case (image names
+must be). Removing a container now also removes its anonymous volumes
+(an image's `VOLUME`, e.g. PostgreSQL's data). Logs: `service=` on
+`?source=runtime`, a selector in the admin panel, which also shows a
+build's services and lets a setting be for one service.
+
+Found while building it (for 6.3 and 6.4): PostgreSQL's entrypoint
+walks its data directory as root before switching users; once the
+directory is `0700`, root needs `DAC_READ_SEARCH`, which petri. drops,
+so the same container can't start a second time. Until 6.3, `start`
+recreates a Compose app's containers from their images (data isn't
+kept anyway), but Docker's own restart after a host reboot hits it:
+such a culture fails at the next recovery run. Also, `Init` (tini) runs
+as root without `KILL` and can't pass a stop signal on to a process
+that switched users, so such apps are stopped only after the timeout.
+
 ### 6.3 Scratch storage
 
 -   Named volumes and an `x-petri` list of paths become per-culture

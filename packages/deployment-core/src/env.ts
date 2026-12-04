@@ -13,7 +13,17 @@ export interface EnvInput {
 	/** Omitted for a secret that is already set: it keeps its value. */
 	value?: string | undefined;
 	secret: boolean;
+	/** Only for this service of a Compose app. */
+	service?: string | undefined;
 }
+
+/** Tells settings apart: a name may be set once per service. */
+const keyOf = (entry: { name: string; service?: string | undefined }) =>
+	`${entry.service ?? ""}/${entry.name}`;
+
+/** How the history and messages name a setting. */
+const label = (entry: { name: string; service?: string | undefined }) =>
+	entry.service ? `${entry.name} (${entry.service})` : entry.name;
 
 /** Settings that can't be stored as given; the message is for the owner. */
 export class EnvInputError extends Error {
@@ -33,17 +43,23 @@ export function sealEnv(
 	box: SecretBox,
 ): StoredEnvEntry[] {
 	return input.map((entry): StoredEnvEntry => {
+		const service = entry.service ? { service: entry.service } : {};
 		if (!entry.secret) {
 			if (entry.value === undefined) {
-				throw new EnvInputError(`${entry.name}: a value is required`);
+				throw new EnvInputError(`${label(entry)}: a value is required`);
 			}
-			return { name: entry.name, secret: false, value: entry.value };
+			return {
+				name: entry.name,
+				secret: false,
+				value: entry.value,
+				...service,
+			};
 		}
 		if (entry.value === undefined) {
-			const kept = existing.find((stored) => stored.name === entry.name);
+			const kept = existing.find((stored) => keyOf(stored) === keyOf(entry));
 			if (!kept?.secret) {
 				throw new EnvInputError(
-					`${entry.name}: a value is required (only a secret that is already set keeps its value)`,
+					`${label(entry)}: a value is required (only a secret that is already set keeps its value)`,
 				);
 			}
 			return kept;
@@ -57,6 +73,7 @@ export function sealEnv(
 			name: entry.name,
 			secret: true,
 			sealed: box.encrypt(entry.name, entry.value),
+			...service,
 		};
 	});
 }
@@ -67,20 +84,29 @@ export function visibleEnv(entries: readonly StoredEnvEntry[]) {
 		name: entry.name,
 		secret: entry.secret,
 		value: entry.secret ? null : entry.value,
+		service: entry.service ?? null,
 	}));
 }
 
 /**
  * The container's environment, and the secret values in it (to mask in
  * the app's output). Throws if a secret can't be decrypted.
+ *
+ * For a service of a Compose app: the settings for all services, then
+ * its own, which win. Without `service`, those of all services only.
  */
 export function openEnv(
 	entries: readonly StoredEnvEntry[],
 	box: SecretBox,
+	service?: string,
 ): { env: Record<string, string>; secrets: string[] } {
 	const env: Record<string, string> = {};
 	const secrets: string[] = [];
-	for (const entry of entries) {
+	const forService = [
+		...entries.filter((entry) => !entry.service),
+		...entries.filter((entry) => service && entry.service === service),
+	];
+	for (const entry of forService) {
 		if (entry.secret) {
 			const value = box.decrypt(entry.name, entry.sealed);
 			env[entry.name] = value;
@@ -107,16 +133,16 @@ export function describeEnvChange(
 	before: readonly StoredEnvEntry[],
 	after: readonly StoredEnvEntry[],
 ): string {
-	const old = new Map(before.map((entry) => [entry.name, entry]));
-	const now = new Map(after.map((entry) => [entry.name, entry]));
-	const added = after.filter((e) => !old.has(e.name)).map((e) => e.name);
-	const removed = before.filter((e) => !now.has(e.name)).map((e) => e.name);
+	const old = new Map(before.map((entry) => [keyOf(entry), entry]));
+	const now = new Map(after.map((entry) => [keyOf(entry), entry]));
+	const added = after.filter((e) => !old.has(keyOf(e))).map(label);
+	const removed = before.filter((e) => !now.has(keyOf(e))).map(label);
 	const changed = after
 		.filter((entry) => {
-			const previous = old.get(entry.name);
+			const previous = old.get(keyOf(entry));
 			return previous && JSON.stringify(previous) !== JSON.stringify(entry);
 		})
-		.map((entry) => entry.name);
+		.map(label);
 	const parts = [
 		added.length > 0 && `added ${added.join(", ")}`,
 		changed.length > 0 && `changed ${changed.join(", ")}`,

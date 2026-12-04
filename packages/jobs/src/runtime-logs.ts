@@ -19,6 +19,8 @@ export const runtimeLogsResult = z.object({
 	deploymentId: z.uuid(),
 	/** Null when the deployment has no container. */
 	container: z.object({ status: z.string(), running: z.boolean() }).nullable(),
+	/** The service whose output this is; null for an app of one container. */
+	service: z.string().nullable().default(null),
 	/** The last lines, each starting with its time (UTC). */
 	text: z.string(),
 	/** Whether older lines were cut to stay within the size limit. */

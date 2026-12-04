@@ -297,6 +297,7 @@ describe("GET /deployments/:id/logs?source=runtime", () => {
 						answer === "no container"
 							? null
 							: { status: "running", running: true },
+					service: null,
 					text: answer === "no container" ? "" : "2026-11-09T21:04:05Z hello\n",
 					truncated: false,
 					writtenAt: new Date().toISOString(),

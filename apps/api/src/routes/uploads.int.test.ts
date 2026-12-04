@@ -100,8 +100,8 @@ describe("POST /deployments/upload", () => {
 		});
 		expect(response.statusCode).toBe(201);
 		expect(response.json<Deployment>().env).toEqual([
-			{ name: "GREETING", secret: false, value: "hello" },
-			{ name: "WEATHER_KEY", secret: true, value: null },
+			{ name: "GREETING", secret: false, value: "hello", service: null },
+			{ name: "WEATHER_KEY", secret: true, value: null, service: null },
 		]);
 	});
 

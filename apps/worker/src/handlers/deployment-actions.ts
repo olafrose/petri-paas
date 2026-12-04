@@ -17,10 +17,9 @@ import {
 } from "@petri/deployment-core";
 import type { JobHandler } from "@petri/jobs";
 import {
-	containerName,
+	DEFAULT_HEALTH_TIMEOUT_MS,
 	type DockerRuntime,
 	networkName,
-	nextContainerName,
 } from "@petri/runtime";
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
@@ -31,13 +30,13 @@ import {
 	appSettings,
 	checkHealth,
 	choosePort,
-	imageName,
 	lastOutput,
 	ownerMessage,
 	StepFailure,
 } from "./app-runtime.ts";
 import { withDeploymentLock } from "./deployment-lock.ts";
 import type { DeploymentRunSettings } from "./deployment-run.ts";
+import { currentContainers, publicUnit, startUnits, unitsOf } from "./units.ts";
 
 /*
  * The owner's actions on a deployment. The API sets the new status and
@@ -113,7 +112,8 @@ export function deploymentStopHandler(
  *
  * If the settings changed since the container was created, or for a
  * restart (`recreate`, from ready), a new container from the same image
- * replaces it: settings are fixed when a container is created.
+ * replaces it: settings are fixed when a container is created. An app
+ * from a Compose file is all of its services, started in order.
  */
 export function deploymentStartHandler(
 	deps: Deps,
@@ -145,60 +145,92 @@ export function deploymentStartHandler(
 				}
 				current = deployment.status;
 
-				const container = await runtime.inspect(deploymentId);
-				if (!container?.buildId) {
+				// The build its containers run; any of them says.
+				const buildId = (await currentContainers(runtime, deploymentId)).find(
+					(container) => container.buildId,
+				)?.buildId;
+				if (!buildId) {
 					throw new StepFailure(
 						"The app's container no longer exists; deploy it again",
 					);
 				}
-				buildLog = createWriteStream(
-					join(settings.logsDir, `${container.buildId}.log`),
-					{ flags: "a", mode: 0o640 },
-				);
+				buildLog = createWriteStream(join(settings.logsDir, `${buildId}.log`), {
+					flags: "a",
+					mode: 0o640,
+				});
+				const [build] = await tx
+					.select({ port: builds.port, services: builds.services })
+					.from(builds)
+					.where(eq(builds.id, buildId));
+				const units = unitsOf(deploymentId, buildId, build?.services ?? null);
+				const entry = publicUnit(units);
+				for (const unit of units) {
+					if (!(await runtime.inspectContainer(unit.container))) {
+						throw new StepFailure(
+							unit.service
+								? `The container of service ${unit.service} no longer exists; deploy it again`
+								: "The app's container no longer exists; deploy it again",
+						);
+					}
+				}
 				app = await appSettings(tx, settings.secrets, deploymentId);
+				const revision = app.revision;
 				// Containers from before settings existed ran with none.
-				if (recreate || (container.envRevision ?? 0) !== app.revision) {
+				const changed = await Promise.all(
+					units.map(async (unit) => {
+						const state = await runtime.inspectContainer(unit.container);
+						return (state?.envRevision ?? 0) !== revision;
+					}),
+				);
+				// A Compose app's services start afresh from their images: their
+				// data isn't kept yet (6.3), and images like PostgreSQL's can't
+				// start again on their own data without capabilities petri.
+				// drops.
+				const compose = units.some((unit) => unit.service);
+				const fresh = recreate || compose || changed.some(Boolean);
+				if (fresh) {
 					note(
 						recreate
 							? "Restarting the app with its current settings"
-							: "The settings changed: starting a new container with them",
+							: compose
+								? "Starting the services afresh from their images"
+								: "The settings changed: starting new containers with them",
 					);
 					// A restart comes from ready: still routed to the old one.
 					await edge.unpublish(deploymentId);
-					await runtime.removeContainer(deploymentId);
-					const containerId = await runtime.createContainer({
-						deploymentId,
-						buildId: container.buildId,
-						image: imageName(deploymentId, container.buildId),
-						network: await runtime.ensureNetwork(deploymentId),
-						env: app.env,
-						envRevision: app.revision,
-					});
-					await tx
-						.update(deployments)
-						.set({
-							containerId,
-							routeId: null,
-							runningEnvRevision: app.revision,
-						})
-						.where(eq(deployments.id, deploymentId));
+					for (const unit of units) {
+						await runtime.removeContainerNamed(unit.container);
+					}
 				} else {
 					note("Starting the app again");
 				}
-				const [build] = await tx
-					.select({ port: builds.port })
-					.from(builds)
-					.where(eq(builds.id, container.buildId));
+				const ids = await startUnits({
+					runtime,
+					deploymentId,
+					buildId,
+					units,
+					network: await runtime.ensureNetwork(deploymentId),
+					app,
+					signal: job.signal,
+					note,
+					timeoutMs: settings.health?.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS,
+				});
+				await tx
+					.update(deployments)
+					.set({
+						containerId: ids.get(entry.container) ?? null,
+						...(fresh ? { routeId: null } : {}),
+						runningEnvRevision: revision,
+					})
+					.where(eq(deployments.id, deploymentId));
 				const port =
 					build?.port ??
 					(await choosePort(
 						runtime,
-						imageName(deploymentId, container.buildId),
+						entry.image,
 						deployment.internalPort,
 						note,
 					));
-				await runtime.disableRestarts(deploymentId);
-				await runtime.start(deploymentId);
 				if (current === "deploying") {
 					const message = `Waiting for the app to answer on port ${port}`;
 					await changeStatus(tx, deploymentId, "health_check", {
@@ -208,14 +240,14 @@ export function deploymentStartHandler(
 					current = "health_check";
 					note(message);
 				}
-				return { port };
+				return { port, entry, units };
 			});
 			if (!started) return;
 
 			const healthy = await checkHealth(
 				runtime,
 				settings,
-				containerName(deploymentId),
+				started.entry.container,
 				networkName(deploymentId),
 				started.port,
 				job.signal,
@@ -225,20 +257,27 @@ export function deploymentStartHandler(
 					runtime,
 					deploymentId,
 					app?.secrets ?? [],
+					started.entry.container,
 				);
 				if (output)
 					buildLog?.write(`[petri] Last output of the app:\n${output}`);
 				throw new StepFailure(healthy.reason);
 			}
 
-			await runtime.enableRestarts(deploymentId);
+			for (const unit of started.units) {
+				await runtime.enableRestarts(deploymentId, unit.container);
+			}
 			// At the subdomain it has now: the owner may have moved it
 			// during the health check.
 			await withDeploymentLock(db, deploymentId, async (tx) => {
 				const now = await routableNow(tx, deploymentId);
 				if (!now) throw new DeploymentNotFoundError(deploymentId);
 				published = true;
-				const routeId = await edge.publish(now, started.port);
+				const routeId = await edge.publish(
+					now,
+					started.port,
+					started.entry.container,
+				);
 				const url = previewUrl(edge.settings.previewBaseUrl, now.subdomain);
 				await changeStatus(tx, deploymentId, "ready", {
 					message: `Ready at ${url}`,
@@ -290,8 +329,8 @@ export function deploymentStartHandler(
 }
 
 /**
- * Removes what a deployment ran on: its route, container (and a new
- * version being grown next to it), network and the images of all its
+ * Removes what a deployment ran on: its route, containers (and a new
+ * version being grown next to them), network and the images of all its
  * builds. Anything already gone is skipped. Returns its builds.
  */
 export async function removeApp(
@@ -315,16 +354,18 @@ export async function removeApp(
 	// Also takes the edge proxy off the network, which is needed to
 	// remove it.
 	await edge.unpublish(deploymentId);
-	await runtime.removeContainer(deploymentId);
-	// A new version that was being grown next to it (a redeploy).
-	await runtime.removeContainerNamed(nextContainerName(deploymentId));
+	// Its services, and a new version that was being grown next to it
+	// (a redeploy).
+	await runtime.removeContainers(deploymentId);
 	await runtime.removeNetwork(deploymentId);
 	const buildRows = await tx
-		.select({ id: builds.id, source: builds.source })
+		.select({ id: builds.id, source: builds.source, services: builds.services })
 		.from(builds)
 		.where(eq(builds.deploymentId, deploymentId));
 	for (const build of buildRows) {
-		await runtime.removeImage(imageName(deploymentId, build.id));
+		for (const unit of unitsOf(deploymentId, build.id, build.services)) {
+			await runtime.removeImage(unit.image);
+		}
 	}
 	return buildRows;
 }

@@ -548,9 +548,12 @@ The API must:
 The build engine supports:
 
 1.  Dockerfile builds.
-2.  Automatic build detection and buildpacks.
+2.  Compose files: apps of several services.
+3.  Automatic build detection and buildpacks.
 
-**Priority:** If a Dockerfile exists, use it by default. Otherwise,
+**Priority:** If a Dockerfile exists, use it by default. Otherwise, a
+Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml`,
+`docker-compose.yml`, or the one `build.compose` names). Otherwise,
 attempt buildpack detection.
 
 The user may override automatic detection and configure:
@@ -589,6 +592,22 @@ builds, no SBOM and no rebase metadata; BuildKit caches the builder,
 the run image and unchanged steps. Builder and run image are pinned in
 that Dockerfile and updated by Dependabot.
 
+**Compose files without Docker Compose.** petri. reads the file as a
+description (`packages/build-engine/src/compose/`) and never runs
+`docker compose`: that needs the whole Docker daemon, and a Compose
+file can ask for anything. What would reach the host (privileged mode,
+host networks, namespaces and paths, devices, capabilities, security
+options) is refused, naming the service and the key; so are `env_file`
+and variables, which only the shell of whoever runs Compose could fill
+in. Each service is a unit of its own: built from its context and
+Dockerfile, or, for `image:`, pulled by BuildKit as a build of
+`FROM <image>`, so registry traffic stays behind the build network's
+rules. The images are tagged `petri/<deployment>/<service>:<build>`.
+The build records the services (`builds.services`: start order,
+dependencies, health checks, command, memory share) so that a start or
+restart doesn't read the file again. At most five services share
+1.5 GB of memory (`x-petri` sets a service's share).
+
 ### 8.4 Build lifecycle
 
 ``` text
@@ -618,7 +637,16 @@ retained for later inspection.
 
 ### 9.1 Container runtime
 
-Each deployment runs as a separate application container.
+Each deployment runs as a separate application container, or, from a
+Compose file, as one container per service (`petri-<id>-<service>`),
+all with the same fixed security settings. The services share the
+deployment's network, where each has its service name as an alias, so
+they reach each other as under Compose. One service is public: it gets
+the route and the HTTP health check. The others start first, in the
+order of `depends_on`; one that another waits for with
+`service_healthy` needs a Docker health check (`healthcheck`), which
+the worker waits for. Stop, start, restart, delete, expiry, recovery
+and runtime logs act on all of a deployment's containers.
 
 The runtime manager is responsible for:
 
@@ -788,7 +816,7 @@ schedule every five minutes, and once when the worker starts) compares
 the database with Docker, by the labels on petri.'s containers and
 networks and the `petri/<deployment>:<build>` tags of its images:
 
--   A deployment in a build step for longer than its job can live (30
+-   A deployment in a build step for longer than its job can live (90
     minutes) was interrupted (the worker died): it becomes `FAILED`, its
     unfinished builds fail, and their workspaces are removed. A new
     batch next to a ready deployment fails the same way; the ready
@@ -834,6 +862,15 @@ version keeps answering:
 A failed build or health check removes only the new app; the history
 says why. Stopping or deleting the deployment meanwhile cancels the new
 build.
+
+A Compose app can't run two batches side by side: its services find
+each other by name on one network. The old batch answers while the new
+one builds; then, under the lock, its containers are stopped and
+renamed `<name>.old` (a stopped container leaves Docker's DNS), the new
+ones start under the services' names and are health-checked, and the
+old ones are removed. The app is unreachable for those seconds. If the
+new batch fails, it is removed and the old one renamed back and
+started; if the worker dies meanwhile, recovery does the same.
 
 ------------------------------------------------------------------------
 

@@ -29,6 +29,18 @@ export const settings = z
 				cpus: z.number().positive(),
 				processes: z.number().int().positive(),
 			}),
+			compose: z
+				.object({
+					maxServices: z.number().int().positive(),
+					memoryBytes: bytes.meta({
+						description:
+							"Shared by the services: each gets its size from `x-petri`, or an equal share",
+					}),
+					buildTimeoutSeconds: seconds.meta({
+						description: "For each service built or pulled",
+					}),
+				})
+				.meta({ description: "Apps from a Compose file" }),
 			healthCheck: z.object({
 				timeoutSeconds: seconds.meta({
 					description: "How long a new app may take to answer",

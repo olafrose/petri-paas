@@ -13,13 +13,16 @@ export {
 	createBody,
 	DEFAULT_LIMITS,
 	DockerRuntime,
+	type Healthcheck,
 	KEPT_CAPABILITIES,
 	LABELS,
 	LimitsNotEnforcedError,
 	type ManagedResource,
 	networkName,
 	nextContainerName,
+	oldContainerName,
 	type ResourceLimits,
+	serviceContainerName,
 } from "./docker-runtime.ts";
 export {
 	DEFAULT_HEALTH_TIMEOUT_MS,

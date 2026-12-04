@@ -13,6 +13,7 @@ const RESULT: Record<BuildSummary["status"], string> = {
 const PROVIDER: Record<NonNullable<BuildSummary["provider"]>, string> = {
 	dockerfile: "Dockerfile",
 	buildpack: "buildpacks",
+	compose: "Compose",
 };
 
 /** Every build of the culture, newest first: what it built and how it went. */
@@ -38,6 +39,8 @@ export function BuildHistory({ builds }: { builds: BuildSummary[] }) {
 						)}
 						{!build.ref && "archive"}
 						{build.provider && ` · ${PROVIDER[build.provider]}`}
+						{build.services &&
+							` (${build.services.map((service) => service.name).join(", ")})`}
 					</span>
 					<span>
 						<Label>{RESULT[build.status]}</Label>

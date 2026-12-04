@@ -8,6 +8,8 @@ export const LABELS = {
 	build: "dev.petri.build",
 	/** The deployment's settings revision the container was created with. */
 	envRevision: "dev.petri.env-revision",
+	/** The Compose service it runs; absent for an app of one container. */
+	service: "dev.petri.service",
 } as const;
 
 export interface ResourceLimits {
@@ -37,17 +39,39 @@ export const KEPT_CAPABILITIES = [
 	"NET_BIND_SERVICE",
 ] as const;
 
+/** A Compose `healthcheck`, as Docker runs it (durations in nanoseconds). */
+export interface Healthcheck {
+	test: string[];
+	intervalNs?: number;
+	timeoutNs?: number;
+	startPeriodNs?: number;
+	retries?: number;
+}
+
 export interface ContainerSpec {
 	deploymentId: string;
 	buildId: string;
-	/** The container's name; by default the deployment's (`containerName`). */
+	/**
+	 * The container's name; by default the deployment's (`containerName`),
+	 * or the service's (`serviceContainerName`).
+	 */
 	name?: string;
+	/**
+	 * A Compose service: the other services on the network reach it by
+	 * this name.
+	 */
+	service?: string;
 	image: string;
 	/** Network from `ensureNetwork`. */
 	network: string;
 	env?: Record<string, string>;
 	/** The revision of the deployment's settings that `env` comes from. */
 	envRevision?: number;
+	/** Replace the image's command or entrypoint. */
+	command?: string[];
+	entrypoint?: string[];
+	/** Run by Docker; its result is the container's health. */
+	healthcheck?: Healthcheck;
 	limits?: Partial<ResourceLimits>;
 }
 
@@ -66,8 +90,12 @@ export interface ContainerState {
 	oomKilled: boolean;
 	error: string;
 	buildId: string | null;
+	/** The Compose service it runs; null for an app of one container. */
+	service: string | null;
 	/** Null for containers from before settings existed. */
 	envRevision: number | null;
+	/** The result of its `healthcheck`; null without one. */
+	health: "starting" | "healthy" | "unhealthy" | null;
 	/** How often Docker restarted it since it was last started. */
 	restartCount: number;
 	/** "no" until the app passed its health check, then "unless-stopped". */
@@ -95,6 +123,7 @@ interface InspectResponse {
 		ExitCode: number;
 		OOMKilled: boolean;
 		Error: string;
+		Health?: { Status: "starting" | "healthy" | "unhealthy" } | null;
 	};
 	RestartCount: number;
 	HostConfig: { RestartPolicy: { Name: string } };
@@ -109,6 +138,18 @@ export const containerName = (deploymentId: string) => `petri-${deploymentId}`;
  */
 export const nextContainerName = (deploymentId: string) =>
 	`petri-${deploymentId}-next`;
+/**
+ * A service of a deployment from a Compose file. Its service name is an
+ * alias on the deployment's network, so services reach it as under
+ * Compose (`db:5432`).
+ */
+export const serviceContainerName = (deploymentId: string, service: string) =>
+	`petri-${deploymentId}-${service}`;
+/**
+ * A service's container while a new batch replaces it: stopped, and kept
+ * to start again if the new one fails.
+ */
+export const oldContainerName = (name: string) => `${name}.old`;
 /** The deployment's own network (see `ensureNetwork`). */
 export const networkName = (deploymentId: string) => `petri-${deploymentId}`;
 
@@ -270,7 +311,11 @@ export class DockerRuntime {
 	 * of another build is replaced.
 	 */
 	async createContainer(spec: ContainerSpec): Promise<string> {
-		const name = spec.name ?? containerName(spec.deploymentId);
+		const name =
+			spec.name ??
+			(spec.service
+				? serviceContainerName(spec.deploymentId, spec.service)
+				: containerName(spec.deploymentId));
 		const existing = await this.inspectContainer(name);
 		if (
 			existing?.buildId === spec.buildId &&
@@ -344,8 +389,11 @@ export class DockerRuntime {
 	 * Back to no restarts, before starting a stopped app again: until it
 	 * passes its health check, a crash must show as a crash.
 	 */
-	async disableRestarts(deploymentId: string): Promise<void> {
-		await this.#setRestartPolicy(containerName(deploymentId), "no");
+	async disableRestarts(
+		deploymentId: string,
+		name = containerName(deploymentId),
+	): Promise<void> {
+		await this.#setRestartPolicy(name, "no");
 	}
 
 	async #setRestartPolicy(name: string, policy: "no" | "unless-stopped") {
@@ -356,10 +404,21 @@ export class DockerRuntime {
 		);
 	}
 
+	/** Stops all of the deployment's containers (each of its services). */
 	async stop(deploymentId: string, timeoutSeconds = 10): Promise<void> {
+		const names = new Set([
+			containerName(deploymentId),
+			...(await this.containersOf(deploymentId)).map((c) => c.name),
+		]);
+		await Promise.all(
+			[...names].map((name) => this.stopContainer(name, timeoutSeconds)),
+		);
+	}
+
+	async stopContainer(name: string, timeoutSeconds = 10): Promise<void> {
 		await this.#docker.call(
 			"POST",
-			`/containers/${containerName(deploymentId)}/stop`,
+			`/containers/${encodeURIComponent(name)}/stop`,
 			{ query: { t: timeoutSeconds }, accept: [304, 404] },
 		);
 	}
@@ -368,15 +427,28 @@ export class DockerRuntime {
 		await this.removeContainerNamed(containerName(deploymentId));
 	}
 
+	/**
+	 * Removes a container and its anonymous volumes (those an image
+	 * declares with VOLUME, e.g. a database's data directory).
+	 */
 	async removeContainerNamed(name: string): Promise<void> {
 		await this.#docker.call(
 			"DELETE",
 			`/containers/${encodeURIComponent(name)}`,
 			{
-				query: { force: true },
+				query: { force: true, v: true },
 				accept: [404],
 			},
 		);
+	}
+
+	/** Removes every container of the deployment, whatever its name. */
+	async removeContainers(deploymentId: string): Promise<void> {
+		const names = new Set([
+			containerName(deploymentId),
+			...(await this.containersOf(deploymentId)).map((c) => c.name),
+		]);
+		for (const name of names) await this.removeContainerNamed(name);
 	}
 
 	/**
@@ -412,7 +484,9 @@ export class DockerRuntime {
 			oomKilled: body.State.OOMKilled,
 			error: body.State.Error,
 			buildId: body.Config.Labels?.[LABELS.build] ?? null,
+			service: body.Config.Labels?.[LABELS.service] ?? null,
 			envRevision: parseRevision(body.Config.Labels?.[LABELS.envRevision]),
+			health: body.State.Health?.Status ?? null,
 			restartCount: body.RestartCount,
 			restartPolicy: body.HostConfig.RestartPolicy.Name,
 			addresses: Object.fromEntries(
@@ -428,13 +502,25 @@ export class DockerRuntime {
 	 * Other containers on the host are never listed.
 	 */
 	async listContainers(): Promise<ManagedResource[]> {
+		return this.#listContainers([`${LABELS.managed}=true`]);
+	}
+
+	/** The deployment's containers, running or not, by their labels. */
+	containersOf(deploymentId: string): Promise<ManagedResource[]> {
+		return this.#listContainers([
+			`${LABELS.managed}=true`,
+			`${LABELS.deployment}=${deploymentId}`,
+		]);
+	}
+
+	async #listContainers(labels: string[]): Promise<ManagedResource[]> {
 		const { body } = await this.#docker.call<
 			{
 				Names: string[];
 				Labels: Record<string, string> | null;
 			}[]
 		>("GET", "/containers/json", {
-			query: { all: true, filters: { label: [`${LABELS.managed}=true`] } },
+			query: { all: true, filters: { label: labels } },
 		});
 		return body.flatMap((container) => {
 			const deploymentId = container.Labels?.[LABELS.deployment];
@@ -445,6 +531,7 @@ export class DockerRuntime {
 					name,
 					deploymentId,
 					buildId: container.Labels?.[LABELS.build] ?? null,
+					service: container.Labels?.[LABELS.service] ?? null,
 				},
 			];
 		});
@@ -465,6 +552,7 @@ export class DockerRuntime {
 					name: network.Name,
 					deploymentId,
 					buildId: null,
+					service: null,
 				},
 			];
 		});
@@ -485,12 +573,13 @@ export class DockerRuntime {
 		return body.flatMap((image) =>
 			(image.RepoTags ?? []).flatMap((tag) => {
 				const match = IMAGE_TAG.exec(tag);
-				if (!match?.[1] || !match[2]) return [];
+				if (!match?.[1] || !match[3]) return [];
 				return [
 					{
 						name: tag,
 						deploymentId: match[1],
-						buildId: match[2],
+						buildId: match[3],
+						service: match[2] ?? null,
 					},
 				];
 			}),
@@ -519,6 +608,8 @@ export interface ManagedResource {
 	deploymentId: string;
 	/** The build it runs (containers) or was built by (images). */
 	buildId: string | null;
+	/** The Compose service it runs or is the image of. */
+	service: string | null;
 }
 
 function parseRevision(label: string | undefined): number | null {
@@ -527,8 +618,12 @@ function parseRevision(label: string | undefined): number | null {
 	return Number.isInteger(revision) ? revision : null;
 }
 
-/** `petri/<deployment id>:<build id>` (see the worker's `imageName`). */
-const IMAGE_TAG = /^petri\/([0-9a-f-]{36}):([0-9a-f-]{36})$/;
+/**
+ * `petri/<deployment id>:<build id>`, or `petri/<deployment id>/<service>:
+ * <build id>` for a service (see the worker's `imageName`).
+ */
+const IMAGE_TAG =
+	/^petri\/([0-9a-f-]{36})(?:\/([a-z0-9]+(?:[-_][a-z0-9]+)*))?:([0-9a-f-]{36})$/;
 
 /** The container-create request. The only place security settings are set. */
 export function createBody(spec: ContainerSpec) {
@@ -538,6 +633,17 @@ export function createBody(spec: ContainerSpec) {
 		Env: Object.entries(spec.env ?? {}).map(
 			([key, value]) => `${key}=${value}`,
 		),
+		...(spec.command && { Cmd: spec.command }),
+		...(spec.entrypoint && { Entrypoint: spec.entrypoint }),
+		...(spec.healthcheck && {
+			Healthcheck: {
+				Test: spec.healthcheck.test,
+				Interval: spec.healthcheck.intervalNs ?? 0,
+				Timeout: spec.healthcheck.timeoutNs ?? 0,
+				StartPeriod: spec.healthcheck.startPeriodNs ?? 0,
+				Retries: spec.healthcheck.retries ?? 0,
+			},
+		}),
 		Labels: {
 			[LABELS.managed]: "true",
 			[LABELS.deployment]: spec.deploymentId,
@@ -545,7 +651,14 @@ export function createBody(spec: ContainerSpec) {
 			...(spec.envRevision !== undefined && {
 				[LABELS.envRevision]: String(spec.envRevision),
 			}),
+			...(spec.service && { [LABELS.service]: spec.service }),
 		},
+		// The service's name on the network, as under Compose.
+		...(spec.service && {
+			NetworkingConfig: {
+				EndpointsConfig: { [spec.network]: { Aliases: [spec.service] } },
+			},
+		}),
 		HostConfig: {
 			NetworkMode: spec.network,
 			Memory: limits.memoryBytes,

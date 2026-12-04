@@ -3,8 +3,8 @@ import { emptyRow, envInput, rowsFrom } from "./env.ts";
 
 test("stored secrets left empty keep their value; empty rows are left out", () => {
 	const rows = rowsFrom([
-		{ name: "GREETING", secret: false, value: "hello" },
-		{ name: "WEATHER_KEY", secret: true, value: null },
+		{ name: "GREETING", secret: false, value: "hello", service: null },
+		{ name: "WEATHER_KEY", secret: true, value: null, service: null },
 	]);
 	expect(envInput([...rows, emptyRow()])).toEqual([
 		{ name: "GREETING", value: "hello", secret: false },
@@ -13,10 +13,12 @@ test("stored secrets left empty keep their value; empty rows are left out", () =
 });
 
 test("a new value replaces a stored secret", () => {
-	const [row] = rowsFrom([{ name: "WEATHER_KEY", secret: true, value: null }]);
+	const [row] = rowsFrom([
+		{ name: "WEATHER_KEY", secret: true, value: null, service: "api" },
+	]);
 	if (!row) throw new Error("no row");
 	expect(envInput([{ ...row, value: "new" }])).toEqual([
-		{ name: "WEATHER_KEY", value: "new", secret: true },
+		{ name: "WEATHER_KEY", value: "new", secret: true, service: "api" },
 	]);
 });
 

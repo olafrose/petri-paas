@@ -216,14 +216,15 @@ export function DeployForm({
 
 			<Field
 				label="Build"
-				hint="Without a Dockerfile, buildpacks build Node.js, Python, Go, Java, Ruby, PHP and .NET apps"
+				hint="Without a Dockerfile, a Compose file's services are built; else buildpacks build Node.js, Python, Go, Java, Ruby, PHP and .NET apps"
 				error={fieldError("build.strategy")}
 			>
 				<select name="strategy" defaultValue="auto">
 					<option value="auto">
-						The Dockerfile if there is one, else buildpacks
+						The Dockerfile if there is one, else a Compose file, else buildpacks
 					</option>
 					<option value="dockerfile">Dockerfile</option>
+					<option value="compose">Compose file (several services)</option>
 					<option value="buildpacks">Buildpacks</option>
 				</select>
 			</Field>

@@ -244,9 +244,43 @@ healthy, if it comes within the health-check time (see the settings).
   \`npm start\`; for Python, add a \`Procfile\`
   (\`web: gunicorn --bind 0.0.0.0:$PORT app:app\`). The first such build
   takes longer.
+- Several services (e.g. a web app, an API and PostgreSQL) come from a
+  **Compose file** (\`compose.yaml\`, \`docker-compose.yml\`, …; another
+  name in \`build.compose\`): see below.
 - \`build.strategy\` is \`auto\` (the Dockerfile if there is one, else
-  buildpacks); \`dockerfile\` or \`buildpacks\` insists on one. The
-  build log says which was used.
+  a Compose file, else buildpacks); \`dockerfile\`, \`compose\` or
+  \`buildpacks\` insists on one. The build log says which was used.
+
+**Compose files.** petri. reads the file and creates each service's
+container itself; it never runs \`docker compose\`. Services reach
+each other by name (\`db:5432\`) and nothing else reaches them; one is
+public: it gets the address and the health check. Name it in an
+\`x-petri\` section, unless it is the one service no other depends
+on:
+
+\`\`\`yaml
+x-petri:
+  public: web
+  port: 3000          # else build.port, else its EXPOSE
+  memory: {db: 256m}  # else an equal share of the culture's memory
+\`\`\`
+
+- Used: \`build\` (\`context\`, \`dockerfile\`, \`args\`, \`target\`),
+  \`image\`, \`command\`, \`entrypoint\`, \`environment\` with written-out
+  values, \`depends_on\` (also \`condition: service_healthy\`) and
+  \`healthcheck\`. Ports and other keys are ignored, with a note in the
+  build log.
+- Refused, naming the service and the key: \`privileged\`,
+  \`network_mode\`, \`pid\`, \`ipc\`, \`cap_add\`, \`devices\`,
+  \`security_opt\`, host paths in \`volumes\`, \`env_file\`, and
+  variables (\`\${VAR}\`): write the value, or put it in \`env\`.
+- Each service is built (or pulled) in turn, each within the build time;
+  the services share the culture's memory. \`GET ${api}/settings\`
+  lists both, and how many services a culture may have.
+- Data is not kept yet: a database starts empty after every restart and
+  redeploy. A redeploy stops the old services for the seconds the new
+  ones take to start.
+- \`?source=runtime&service=<name>\` shows one service's output.
 
 Replace the \`<…>\` placeholders. From a public Git repository
 (HTTPS):
@@ -303,7 +337,9 @@ curl -X POST ${api}/deployments/upload \\
   **secret** is stored encrypted, never shown again (its \`value\` reads
   \`null\`), and masked as \`***\` in the app's output. \`PORT\` and
   names starting with \`PETRI_\` are petri.'s. With a ZIP archive,
-  \`env\` goes into \`settings\`.
+  \`env\` goes into \`settings\`. For a Compose file, an entry with
+  \`"service": "<name>"\` is only for that service (and wins over the
+  file); without, it is for all.
 - Check \`GET ${api}/settings\` before uploading: it lists the size,
   time and memory limits.
 
@@ -361,7 +397,9 @@ address; don't grow a new culture for each change.
    \`failed\` (with \`errorMessage\`; its log is
    \`/logs?build=<latestBuild.id>\`). A **ready** culture stays
    \`ready\` meanwhile: the old version keeps answering until the new
-   one passes its health check, and keeps running if it fails. A
+   one passes its health check, and keeps running if it fails (a
+   Compose app's only until the new one is built: then it pauses for
+   the switch, and comes back if the new one fails). A
    culture that was stopped, failed or expired goes through the statuses
    of section 3 instead.
 4. **Look** at \`url\` again: same address, new version.

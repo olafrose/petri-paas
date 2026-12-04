@@ -11,6 +11,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { EdgeRouting, Routable } from "./edge-routing.ts";
 import { withDeploymentLock } from "./handlers/deployment-lock.ts";
+import { publicUnit, unitsOf } from "./handlers/units.ts";
 
 /**
  * The deployment and start jobs set a route during these statuses, just
@@ -157,7 +158,9 @@ async function readyRoutes(
 		.selectDistinctOn([deployments.id], {
 			id: deployments.id,
 			subdomain: deployments.subdomain,
+			buildId: builds.id,
 			buildPort: builds.port,
+			services: builds.services,
 			configuredPort: deployments.internalPort,
 		})
 		.from(deployments)
@@ -179,7 +182,9 @@ async function readyRoutes(
 			log.warn({ deploymentId: row.id }, "no known port; not routed");
 			continue;
 		}
-		routes.set(row.id, edge.route(row, port));
+		// A Compose app's public service; else the one container.
+		const entry = publicUnit(unitsOf(row.id, row.buildId, row.services));
+		routes.set(row.id, edge.route(row, port, entry.container));
 	}
 	return routes;
 }

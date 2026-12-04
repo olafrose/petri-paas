@@ -79,8 +79,8 @@ describe("settings on creation", () => {
 		expect(response.statusCode).toBe(201);
 		const body = response.json<Deployment>();
 		expect(body.env).toEqual([
-			{ name: "GREETING", secret: false, value: "hello" },
-			{ name: "WEATHER_KEY", secret: true, value: null },
+			{ name: "GREETING", secret: false, value: "hello", service: null },
+			{ name: "WEATHER_KEY", secret: true, value: null, service: null },
 		]);
 		expect(response.body).not.toContain(SECRET);
 
@@ -133,7 +133,9 @@ describe("PUT /deployments/:id/env", () => {
 		);
 		expect(response.statusCode).toBe(200);
 		const body = response.json<Deployment>();
-		expect(body.env).toEqual([{ name: "NEW", secret: false, value: "2" }]);
+		expect(body.env).toEqual([
+			{ name: "NEW", secret: false, value: "2", service: null },
+		]);
 		expect(body.envPending).toBe(true);
 		expect(body.actions).toContain("restart");
 		expect((await stored(id)).revision).toBe(1);
@@ -206,5 +208,49 @@ describe("restart", () => {
 			url: `/api/v1/deployments/${id}/restart`,
 		});
 		expect(response.statusCode).toBe(409);
+	});
+});
+
+describe("settings for one service of a Compose app", () => {
+	test("are kept apart by service, and a secret keeps its value per service", async () => {
+		const id = await deploymentIn("ready", [
+			{ name: "TOKEN", value: SECRET, secret: true, service: "api" },
+		]);
+		const response = await ctx.inject(
+			put(id, [
+				{ name: "TOKEN", secret: true, service: "api" },
+				{ name: "TOKEN", value: "for-the-web", service: "web" },
+				{ name: "MODE", value: "demo" },
+			]),
+		);
+		expect(response.statusCode).toBe(200);
+		expect(response.json<Deployment>().env).toEqual([
+			{ name: "TOKEN", secret: true, value: null, service: "api" },
+			{ name: "TOKEN", secret: false, value: "for-the-web", service: "web" },
+			{ name: "MODE", secret: false, value: "demo", service: null },
+		]);
+		const row = await stored(id);
+		expect(
+			new SecretBox([secretKey]).decrypt(
+				"TOKEN",
+				(row.env[0] as { sealed: string }).sealed,
+			),
+		).toBe(SECRET);
+		expect((await lastEvent(id))?.message).toBe(
+			"Settings added TOKEN (web), MODE",
+		);
+	});
+
+	test("a name may be given once per service", async () => {
+		const response = await ctx.inject(
+			put(await deploymentIn("ready"), [
+				{ name: "A", value: "1", service: "web" },
+				{ name: "A", value: "2", service: "web" },
+			]),
+		);
+		expect(response.statusCode).toBe(400);
+		expect(JSON.stringify(response.json<ErrorResponse>())).toContain(
+			"A is given twice for web",
+		);
 	});
 });

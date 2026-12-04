@@ -7,18 +7,21 @@ import styles from "../dashboard.module.css";
 /**
  * Edits an app's settings: environment variables, some of them secret.
  * A secret that is already set shows no value; left empty, it keeps it.
- * `errors` are the API's, by path (`env.0.name`).
+ * `errors` are the API's, by path (`env.0.name`). For an app from a
+ * Compose file, each setting is for all `services` or one of them.
  */
 export function EnvEditor({
 	rows,
 	onChange,
 	errors,
 	disabled,
+	services = [],
 }: {
 	rows: EnvRow[];
 	onChange: (rows: EnvRow[]) => void;
 	errors: Record<string, string>;
 	disabled?: boolean;
+	services?: string[];
 }) {
 	const update = (key: string, change: Partial<EnvRow>) =>
 		onChange(
@@ -62,6 +65,27 @@ export function EnvEditor({
 								update(row.key, { value: event.target.value })
 							}
 						/>
+						{(services.length > 0 || row.service) && (
+							<select
+								aria-label={`Service ${index + 1}`}
+								value={row.service}
+								onChange={(event) =>
+									update(row.key, { service: event.target.value })
+								}
+							>
+								<option value="">all services</option>
+								{[
+									...new Set([
+										...services,
+										...(row.service ? [row.service] : []),
+									]),
+								].map((service) => (
+									<option key={service} value={service}>
+										{service}
+									</option>
+								))}
+							</select>
+						)}
 						<label className={styles.radio}>
 							<input
 								type="checkbox"
