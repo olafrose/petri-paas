@@ -59,6 +59,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Docker's volumes on XFS with project quotas, as a petri. host
+      # should have them (docs/operations.md): cultures' storage then has
+      # its size on disk. Docker stops for the move, and with it the
+      # PostgreSQL service container, which is started again.
+      - name: Volumes with disk quotas
+        run: |
+          command -v mkfs.xfs || sudo apt-get install -y -q xfsprogs
+          sudo truncate -s 6G /mnt/docker-volumes.xfs
+          sudo mkfs.xfs -q /mnt/docker-volumes.xfs
+          sudo systemctl stop docker.socket docker
+          sudo mkdir -p /mnt/new-volumes
+          sudo mount -o loop,prjquota /mnt/docker-volumes.xfs /mnt/new-volumes
+          sudo cp -a /var/lib/docker/volumes/. /mnt/new-volumes/
+          sudo umount /mnt/new-volumes
+          sudo mount -o loop,prjquota /mnt/docker-volumes.xfs /var/lib/docker/volumes
+          sudo systemctl start docker
+          docker start $(docker ps -aq)
+          docker volume create --opt size=16m petri-quota-check
+          docker volume rm petri-quota-check
+          for _ in $(seq 1 30); do
+            pg_isready -h localhost -U petri -d petri && exit 0
+            sleep 1
+          done
+          exit 1
+
       # Rootless BuildKit, as in production. Ubuntu runners restrict
       # unprivileged user namespaces by default; lift that on this
       # throwaway machine.
@@ -86,7 +111,7 @@ jobs:
         run: |
           docker run -d --name docker-proxy \
             -v /var/run/docker.sock:/var/run/docker.sock:ro \
-            -e CONTAINERS=1 -e IMAGES=1 -e NETWORKS=1 -e POST=1 \
+            -e CONTAINERS=1 -e IMAGES=1 -e NETWORKS=1 -e VOLUMES=1 -e POST=1 \
             -e ALLOW_START=1 -e ALLOW_STOP=1 \
             -p 127.0.0.1:2375:2375 \
             tecnativa/docker-socket-proxy:v0.5.0

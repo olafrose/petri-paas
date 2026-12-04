@@ -139,6 +139,7 @@ function toBuild(row: DeploymentRow, build: BuildRow): BuildSummary {
 				name: service.name,
 				public: service.public,
 				image: service.image,
+				storage: service.storage?.map((mount) => mount.path) ?? [],
 			})) ?? null,
 		createdAt: build.createdAt.toISOString(),
 		startedAt: build.startedAt?.toISOString() ?? null,

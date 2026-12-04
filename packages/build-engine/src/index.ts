@@ -23,6 +23,7 @@ export {
 	loadCompose,
 	parseCompose,
 	type ServiceHealthcheck,
+	type ServiceStorage,
 } from "./compose/compose.ts";
 export { isPublicAddress } from "./source/address-policy.ts";
 export { SourceError, type SourceErrorCode } from "./source/errors.ts";

@@ -38,6 +38,7 @@ import {
 	networkName,
 	nextContainerName,
 	oldContainerName,
+	volumeName,
 } from "@petri/runtime";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import type { Logger } from "pino";
@@ -49,6 +50,7 @@ import {
 	checkHealth,
 	choosePort,
 	type HealthSettings,
+	imageName,
 	lastOutput,
 	ownerMessage,
 	StepFailure,
@@ -232,6 +234,7 @@ async function runQueued(run: Run) {
 			run,
 			workspace,
 			buildWatch.signal,
+			await currentBuild(run),
 		).finally(buildWatch.stop);
 		units = built.units;
 
@@ -304,7 +307,7 @@ async function runQueued(run: Run) {
 			.update(builds)
 			.set({ status: "succeeded", finishedAt: new Date(), imageId })
 			.where(eq(builds.id, buildId));
-		await removeOldVersions(run);
+		await removeOldVersions(run, units);
 		log.info("deployment ready");
 	} catch (error) {
 		if (created.containers && app) {
@@ -397,7 +400,15 @@ async function runNextToReady(run: Run) {
 
 		step = "building";
 		await record("New batch: building image", { step });
-		const built = await buildFromSource(run, workspace, watch.signal);
+		const built = await buildFromSource(
+			run,
+			workspace,
+			watch.signal,
+			previous,
+			{
+				keep: true,
+			},
+		);
 
 		step = "deploying";
 		created.images = built.units;
@@ -417,7 +428,7 @@ async function runNextToReady(run: Run) {
 				},
 			});
 			note("Ready with the new batch");
-			await removeOldVersions(run);
+			await removeOldVersions(run, built.units);
 			log.info("redeployed");
 			return;
 		}
@@ -497,7 +508,7 @@ async function runNextToReady(run: Run) {
 			});
 		});
 		note("Ready with the new batch");
-		await removeOldVersions(run);
+		await removeOldVersions(run, built.units);
 		log.info("redeployed");
 	} catch (error) {
 		if (oldRemoved || error instanceof RestoreFailed) {
@@ -590,7 +601,10 @@ async function switchWithGap(
 			"New batch: replacing the current one; the culture doesn't answer until the new one does",
 			{ step: "deploying" },
 		);
-		const old = await currentContainers(runtime, deploymentId);
+		// Services with storage that keep running stay out of the switch.
+		const old = (await currentContainers(runtime, deploymentId)).filter(
+			(container) => !built.kept.has(container.name),
+		);
 		for (const container of old) {
 			await runtime.stopContainer(container.name);
 			await runtime.renameContainer(
@@ -612,6 +626,7 @@ async function switchWithGap(
 				signal: run.job.signal,
 				note,
 				timeoutMs: healthTimeout(run),
+				keep: built.kept,
 			});
 			await record(`New batch: waiting for the app to answer on port ${port}`, {
 				step: "health_check",
@@ -626,6 +641,7 @@ async function switchWithGap(
 			);
 			if (!healthy.healthy) throw new StepFailure(healthy.reason);
 			for (const unit of units) {
+				if (built.kept.has(unit.container)) continue;
 				await runtime.enableRestarts(deploymentId, unit.container);
 			}
 			routeId = await edge.publish(now, port, entry.container);
@@ -633,6 +649,7 @@ async function switchWithGap(
 		} catch (error) {
 			await noteOutput(run, units, app.secrets, note);
 			for (const unit of units) {
+				if (built.kept.has(unit.container)) continue;
 				await runtime.removeContainerNamed(unit.container);
 			}
 			await restoreOld(run, old, previous, now).catch((restoreError) => {
@@ -821,16 +838,28 @@ interface Built {
 	services: StoredService[] | null;
 	/** The public service's port, from the Compose file's `x-petri`. */
 	port?: number;
+	/**
+	 * Containers of services with storage that keep running through a
+	 * redeploy; their images are the current ones, under this build's tag.
+	 */
+	kept: Set<string>;
 }
 
 /**
  * Builds the image, or for a Compose file each service's image (or pulls
  * it), one after another: each under the build limits.
+ *
+ * A pulled service with storage (a database) can't change its image on
+ * its data: that is refused while the data exists. With `keep` (a
+ * redeploy of a ready culture), such a service whose image is the same
+ * keeps running as it is: two of them on one volume would corrupt it.
  */
 async function buildFromSource(
 	run: Run,
 	workspace: Workspace,
 	signal: AbortSignal,
+	previous: CurrentBuild | null,
+	{ keep = false }: { keep?: boolean } = {},
 ): Promise<Built> {
 	const { db, settings, deployment, source, buildId } = run;
 	const options = deployment.buildOptions;
@@ -867,7 +896,7 @@ async function buildFromSource(
 				buildArgs: options.args,
 				port: deployment.internalPort ?? undefined,
 			});
-			return { units, services: null };
+			return { units, services: null, kept: new Set() };
 		}
 
 		const compose = await loadCompose(context, choice.composeFile);
@@ -882,9 +911,11 @@ async function buildFromSource(
 			dependsOn: service.dependsOn,
 			...(service.healthcheck && { healthcheck: service.healthcheck }),
 			memoryBytes: service.memoryBytes,
+			...(service.storage.length > 0 && { storage: service.storage }),
 		}));
 		await db.update(builds).set({ services }).where(eq(builds.id, buildId));
 		const units = unitsOf(deployment.id, buildId, services);
+		const kept = await keptServices(run, services, previous, keep);
 
 		// The Compose file's paths are relative to its directory.
 		const composeDir = posix.join(
@@ -907,6 +938,14 @@ async function buildFromSource(
 					// The culture's build arguments apply to every service.
 					buildArgs: { ...service.build.args, ...options.args },
 				});
+			} else if (kept.has(unit.container) && previous) {
+				workspace.note(
+					`Service ${service.name} keeps running with its data (storage); ${service.image} isn't pulled again`,
+				);
+				await run.runtime.tagImage(
+					imageName(deployment.id, previous.id, service.name),
+					unit.image,
+				);
 			} else if (service.image) {
 				workspace.note(`Pulling ${service.image} for service ${service.name}`);
 				await pullImage({
@@ -921,6 +960,7 @@ async function buildFromSource(
 			units,
 			services,
 			...(compose.port !== undefined && { port: compose.port }),
+			kept,
 		};
 	} finally {
 		// Also for a failed build: it says what failed.
@@ -931,6 +971,43 @@ async function buildFromSource(
 }
 
 /**
+ * The containers of pulled services with storage that keep running
+ * (with `keep`); refuses a new image for one whose data exists.
+ */
+async function keptServices(
+	run: Run,
+	services: StoredService[],
+	previous: CurrentBuild | null,
+	keep: boolean,
+): Promise<Set<string>> {
+	const { runtime, deployment } = run;
+	const kept = new Set<string>();
+	const units = unitsOf(deployment.id, run.buildId, services);
+	for (const service of services) {
+		const before = previous?.services?.find((s) => s.name === service.name);
+		if (!service.image || !service.storage || !before?.image) continue;
+		const withData = await Promise.all(
+			service.storage.map((mount) =>
+				runtime.hasVolume(deployment.id, mount.volume),
+			),
+		);
+		if (!withData.some(Boolean)) continue;
+		if (before.image !== service.image) {
+			throw new StepFailure(
+				`Service ${service.name} keeps its data in storage, made by ${before.image}; it can't run ${service.image} on that data. To change its image, delete the culture and grow it again`,
+			);
+		}
+		const container = units.find((u) => u.service === service.name)?.container;
+		if (!keep || !container) continue;
+		// Its container may be from an earlier build still, kept then too.
+		if ((await runtime.inspectContainer(container))?.running) {
+			kept.add(container);
+		}
+	}
+	return kept;
+}
+
+/**
  * Loads the built images into Docker and finds the app's port. Returns
  * the public unit's image id.
  */
@@ -938,6 +1015,10 @@ async function loadImages(run: Run, workspace: Workspace, built: Built) {
 	const { db, runtime, deployment, buildId } = run;
 	let imageId = "";
 	for (const unit of built.units) {
+		if (built.kept.has(unit.container)) {
+			if (unit.public) imageId = await runtime.imageId(unit.image);
+			continue;
+		}
 		const archive = archiveOf(workspace, unit);
 		const id = await runtime.loadImage(archive, unit.image);
 		await rm(archive, { force: true });
@@ -1039,10 +1120,10 @@ function failureReason(run: Run, error: unknown, step: DeploymentStatus) {
 }
 
 /**
- * The new version is live: the images of earlier builds and an archive
- * it replaced are no longer needed.
+ * The new version is live: the images of earlier builds, volumes its
+ * units no longer use, and an archive it replaced are no longer needed.
  */
-async function removeOldVersions(run: Run) {
+async function removeOldVersions(run: Run, units: readonly Unit[]) {
 	const { db, runtime, deployment, buildId, log } = run;
 	try {
 		const older = await db
@@ -1059,6 +1140,17 @@ async function removeOldVersions(run: Run) {
 			for (const unit of unitsOf(deployment.id, build.id, build.services)) {
 				await runtime.removeImage(unit.image);
 			}
+		}
+		const removed = await runtime.removeVolumes(
+			deployment.id,
+			units.flatMap((unit) =>
+				(unit.spec?.storage ?? []).map((mount) =>
+					volumeName(deployment.id, mount.volume),
+				),
+			),
+		);
+		if (removed.length > 0) {
+			log.info({ volumes: removed }, "removed volumes no longer used");
 		}
 		await removeUnusedUpload(run, run.source, deployment.source);
 	} catch (error) {

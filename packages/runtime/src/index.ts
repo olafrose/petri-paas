@@ -13,6 +13,7 @@ export {
 	createBody,
 	DEFAULT_LIMITS,
 	DockerRuntime,
+	directoryTar,
 	type Healthcheck,
 	KEPT_CAPABILITIES,
 	LABELS,
@@ -22,7 +23,11 @@ export {
 	nextContainerName,
 	oldContainerName,
 	type ResourceLimits,
+	STORAGE_CAPABILITIES,
+	type StorageMount,
 	serviceContainerName,
+	type VolumeKind,
+	volumeName,
 } from "./docker-runtime.ts";
 export {
 	DEFAULT_HEALTH_TIMEOUT_MS,

@@ -433,20 +433,22 @@ interface Owned {
 	containers: ManagedResource[];
 	network: boolean;
 	images: ManagedResource[];
+	volumes: ManagedResource[];
 }
 
 /** Docker's petri. resources, by culture. */
 async function listResources(runtime: DockerRuntime) {
-	const [containers, networks, images] = await Promise.all([
+	const [containers, networks, images, volumes] = await Promise.all([
 		runtime.listContainers(),
 		runtime.listNetworks(),
 		runtime.listImages(),
+		runtime.listVolumes(),
 	]);
 	const byCulture = new Map<string, Owned>();
 	const of = (id: string) => {
 		let owned = byCulture.get(id);
 		if (!owned) {
-			owned = { containers: [], network: false, images: [] };
+			owned = { containers: [], network: false, images: [], volumes: [] };
 			byCulture.set(id, owned);
 		}
 		return owned;
@@ -460,14 +462,18 @@ async function listResources(runtime: DockerRuntime) {
 		}
 	}
 	for (const image of images) of(image.deploymentId).images.push(image);
+	for (const volume of volumes) of(volume.deploymentId).volumes.push(volume);
 	return byCulture;
 }
 
 /**
  * Removes what the culture shouldn't have, as found again under its
  * lock. An expired or deleted culture has nothing. Any other keeps its
- * container and network, a new batch while a build is unfinished, and
- * the images its containers run or an unfinished build loads.
+ * container, network and volumes, a new batch while a build is
+ * unfinished, and the images its containers run, those of its latest
+ * build while it has containers (a service with storage kept through a
+ * redeploy runs one under an earlier build's label), or those an
+ * unfinished build loads.
  */
 async function removeLeftovers(deps: Deps, id: string, owned: Owned) {
 	const { db, runtime, edge, settings } = deps;
@@ -508,6 +514,10 @@ async function removeLeftovers(deps: Deps, id: string, owned: Owned) {
 				await runtime.removeImage(image.name);
 				removed.push(image.name);
 			}
+			for (const volume of owned.volumes) {
+				await runtime.removeVolume(volume.name);
+				removed.push(volume.name);
+			}
 			if (removed.length > 0) {
 				await tx
 					.update(deployments)
@@ -533,6 +543,18 @@ async function removeLeftovers(deps: Deps, id: string, owned: Owned) {
 			const inUse = new Set<string>();
 			for (const container of await runtime.containersOf(id)) {
 				if (container.buildId) inUse.add(container.buildId);
+			}
+			if (inUse.size > 0) {
+				// What a start would recreate its containers from.
+				const [latest] = await tx
+					.select({ id: builds.id })
+					.from(builds)
+					.where(
+						and(eq(builds.deploymentId, id), eq(builds.status, "succeeded")),
+					)
+					.orderBy(desc(builds.createdAt), desc(builds.id))
+					.limit(1);
+				if (latest) inUse.add(latest.id);
 			}
 			for (const build of unfinished) inUse.add(build.id);
 			for (const image of owned.images) {

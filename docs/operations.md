@@ -92,6 +92,50 @@ sudo systemctl restart docker
 Give the host itself 1--2 GB of swap (or zram) if the image has none;
 apps can't use it, petri. prevents that.
 
+### Storage for cultures (XFS)
+
+Apps from a Compose file get scratch space: Docker volumes of 1 GB per
+culture at most. Docker can only enforce that size on XFS with project
+quotas, so `/var/lib/docker/volumes` gets a filesystem of its own.
+Without it, petri. keeps working, but a culture's storage is in memory:
+it counts against the service's memory and is lost whenever the
+service stops (the build log says so).
+
+Add a second virtual disk to the VM (in Proxmox: Hardware → Add → Hard
+Disk, same options as above). About 1 GB per culture with storage, plus
+petri.'s own database: 20--30 GB is plenty. Assuming it is `/dev/sdb`
+(check with `lsblk`; this erases it):
+
+```bash
+sudo apt install xfsprogs
+sudo mkfs.xfs -L docker-volumes /dev/sdb
+# Docker stops; existing volumes (on an installed host: petri.'s
+# database) are copied over.
+sudo systemctl stop docker.socket docker
+sudo mkdir -p /mnt/new-volumes
+sudo mount -o prjquota LABEL=docker-volumes /mnt/new-volumes
+sudo cp -a /var/lib/docker/volumes/. /mnt/new-volumes/
+sudo umount /mnt/new-volumes
+echo 'LABEL=docker-volumes /var/lib/docker/volumes xfs defaults,prjquota,x-systemd.before=docker.service 0 2' \
+  | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount /var/lib/docker/volumes
+sudo systemctl start docker
+# Must work without "no quota support":
+docker volume create --opt size=16m petri-quota-check && docker volume rm petri-quota-check
+```
+
+On a host where the stack was already running, start it again
+(`docker compose up -d`) and check the admin panel. The old copies of
+the volumes stay on the system disk, hidden under the new filesystem;
+once all is well, free their space:
+
+```bash
+sudo mkdir -p /mnt/system && sudo mount --bind / /mnt/system
+sudo rm -rf /mnt/system/var/lib/docker/volumes/*
+sudo umount /mnt/system
+```
+
 ## 2. Get petri. and configure it
 
 ```bash
@@ -362,6 +406,12 @@ so a stray `docker compose pull` changes nothing. `PETRI_TAG=main`
 instead follows `main` on every pull, independently of the checkout.
 
 ### Version notes
+
+**6.3** Apps from a Compose file can have storage. The Docker socket
+proxy now allows the volumes API (`docker compose up -d` applies that).
+For storage on disk with its size enforced, give Docker's volumes an XFS
+filesystem first (step 1, *Storage for cultures*); until then, storage
+is in memory.
 
 **6.1** Apps can have settings and secrets. Add `SECRETS_KEY` to `.env`
 (`openssl rand -base64 32`) before upgrading; without it, apps can't

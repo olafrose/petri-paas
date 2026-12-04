@@ -26,6 +26,8 @@ describe("GET /settings", () => {
 					maxServices: 5,
 					memoryBytes: 1536 * 1024 * 1024,
 					buildTimeoutSeconds: 900,
+					storageBytes: 1024 * 1024 * 1024,
+					maxVolumes: 8,
 				},
 				healthCheck: { timeoutSeconds: 60 },
 				temporaryTtlHours: { default: 48, max: 720 },

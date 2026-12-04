@@ -85,12 +85,52 @@ services:
       retries: 30
 `;
 
+/**
+ * Counts its starts in its scratch space, as a user of its own, and
+ * shows the count, its user and the space's size (KB).
+ */
+const COUNTER = [
+	"FROM busybox:1.37",
+	"RUN adduser -D -u 1234 app && mkdir /www && chown app /www",
+	"USER app",
+	"EXPOSE 8080",
+	`CMD ["sh", "-c", "date >> /data/starts; (wc -l < /data/starts; id -un; df -k /data | tail -1 | awk '{print $2}') > /www/index.html; exec httpd -f -p 8080 -h /www"]`,
+].join("\n");
+
+const STORED = (image: string) => `
+volumes:
+  pgdata:
+services:
+  web:
+    build: ./web
+    volumes: ["./uploads:/data"]
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: ${image}
+    environment:
+      POSTGRES_PASSWORD: demo
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 1s
+      retries: 30
+x-petri:
+  storage:
+    web: [/data]
+`;
+
 let server: TestGitServer;
 let settings: DeploymentRunSettings;
 
 beforeAll(async () => {
 	server = await startGitServer({
 		app: { "compose.yaml": COMPOSE, "web/Dockerfile": WEB },
+		stored: {
+			"compose.yaml": STORED("postgres:17-alpine"),
+			"web/Dockerfile": COUNTER,
+		},
 		privileged: {
 			"docker-compose.yml":
 				"services:\n  app:\n    image: busybox:1.37\n    privileged: true\n",
@@ -364,5 +404,122 @@ describe("an app from a Compose file", { timeout: 600_000 }, () => {
 		});
 		expect(state.log).toContain(`[petri] Failed: ${message}`);
 		expect(await runtime.containersOf(deploymentId)).toEqual([]);
+	});
+});
+
+/** Runs `sql` with psql (from the culture's database image) on its network. */
+async function psql(deploymentId: string, buildId: string, sql: string) {
+	const name = `petri-${deploymentId}-psql`;
+	await runtime.createContainer({
+		deploymentId,
+		buildId,
+		name,
+		image: `petri/${deploymentId}/db:${buildId}`,
+		network: networkName(deploymentId),
+		env: { PGPASSWORD: "demo" },
+		command: ["psql", "-h", "db", "-U", "postgres", "-tAc", sql],
+	});
+	try {
+		await runtime.startContainer(name);
+		for (let i = 0; i < 80; i++) {
+			const state = await runtime.inspectContainer(name);
+			if (state?.status === "exited") break;
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+		const output = await runtime.logs(deploymentId, 20, name);
+		return output.replace(/^\S+ /gm, "").trim();
+	} finally {
+		await runtime.removeContainerNamed(name);
+	}
+}
+
+describe("storage", { timeout: 900_000 }, () => {
+	test("keeps a database's data through a redeploy, and refuses another image", async () => {
+		const { deploymentId, buildId } = await deploy("stored");
+		const state = await stateOf(deploymentId, buildId);
+		expect(state.deployment?.status).toBe("ready");
+		const onDisk = state.log.includes("MB on disk");
+		expect(state.log).toContain(
+			'[petri] service "web": /data is scratch space; the files of ./uploads are not copied',
+		);
+		expect(state.log).toMatch(
+			/\[petri\] Scratch space for service db at \/var\/lib\/postgresql\/data: 512 MB (on disk|in memory)/,
+		);
+		const subdomain = state.deployment?.subdomain as string;
+		// Its own user can write there; the space has its share of 1 GB.
+		const page = async () => (await viaEdge(subdomain)).body.split("\n");
+		const [starts, user, sizeKb] = await page();
+		expect([starts, user]).toEqual(["1", "app"]);
+		expect(Number(sizeKb)).toBeGreaterThan(400 * 1024);
+		expect(Number(sizeKb)).toBeLessThanOrEqual(512 * 1024);
+
+		expect(
+			await psql(
+				deploymentId,
+				buildId,
+				"create table notes (text text); insert into notes values ('kept')",
+			),
+		).toContain("INSERT 0 1");
+		const db0 = await runtime.inspectContainer(
+			serviceContainerName(deploymentId, "db"),
+		);
+
+		// A redeploy replaces the web service; the database keeps running.
+		const second = await build(deploymentId);
+		const redeployed = await stateOf(deploymentId, second.buildId);
+		expect(redeployed.build?.status).toBe("succeeded");
+		expect(redeployed.log).toContain(
+			"[petri] Service db keeps running with its data (storage); postgres:17-alpine isn't pulled again",
+		);
+		const db1 = await runtime.inspectContainer(
+			serviceContainerName(deploymentId, "db"),
+		);
+		expect(db1?.id).toBe(db0?.id);
+		expect(
+			await psql(deploymentId, second.buildId, "select text from notes"),
+		).toBe("kept");
+		// On disk, the web service's space is kept too; in memory, it went
+		// with the stopped container.
+		expect((await page())[0]).toBe(onDisk ? "2" : "1");
+
+		// Stopped and started: on disk, PostgreSQL starts again on its data.
+		await updateStatus(db, deploymentId, "stopped", { message: "Stopped" });
+		await deploymentStopHandler({ db, runtime, edge, log, settings })(
+			job({ deploymentId }),
+		);
+		await updateStatus(db, deploymentId, "deploying", { message: "Starting" });
+		await deploymentStartHandler({ db, runtime, edge, log, settings })(
+			job({ deploymentId }),
+		);
+		const [started] = await db
+			.select()
+			.from(deployments)
+			.where(eq(deployments.id, deploymentId));
+		expect(started?.status).toBe("ready");
+		if (onDisk) {
+			expect(
+				await psql(deploymentId, second.buildId, "select text from notes"),
+			).toBe("kept");
+			expect((await page())[0]).toBe("3");
+		}
+
+		// Another image on the same data is refused; the culture keeps
+		// answering.
+		server.push("stored", { "compose.yaml": STORED("postgres:16-alpine") });
+		const third = await build(deploymentId);
+		const refused = await stateOf(deploymentId, third.buildId);
+		expect(refused.build).toMatchObject({
+			status: "failed",
+			errorMessage:
+				"Service db keeps its data in storage, made by postgres:17-alpine; it can't run postgres:16-alpine on that data. To change its image, delete the culture and grow it again",
+		});
+		expect(refused.deployment?.status).toBe("ready");
+		expect((await viaEdge(subdomain)).status).toBe(200);
+
+		// Deleted: the storage goes with it.
+		await withDeploymentLock(db, deploymentId, (tx) =>
+			removeApp({ runtime, edge, settings }, tx, deploymentId),
+		);
+		expect(await runtime.hasVolume(deploymentId, "v-pgdata")).toBe(false);
 	});
 });

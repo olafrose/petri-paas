@@ -240,8 +240,127 @@ services:
 		expect(app.notes).toEqual([
 			'compose.yaml: "networks" is ignored: all services share the culture\'s network',
 			'service "db": "restart" is ignored: petri. restarts services itself once the app is healthy',
-			'service "db": "volumes" are not kept yet: the service\'s data is lost when it is replaced',
 		]);
+	});
+
+	test("makes volumes and the paths x-petri lists scratch space", () => {
+		const app = parseCompose(
+			`
+volumes:
+  pgdata:
+services:
+  db:
+    image: postgres:17-alpine
+    volumes:
+      - pgdata:/var/lib/postgresql/data/
+  api:
+    image: api
+    depends_on: [db]
+    volumes:
+      - ./docs-inbox:/documents:rw
+      - type: volume
+        target: /cache
+  web:
+    image: web
+    depends_on: [api]
+x-petri:
+  storage:
+    api: [/documents]
+    web: /tmp/uploads
+`,
+			"compose.yaml",
+		);
+		const storage = Object.fromEntries(
+			app.services.map((service) => [service.name, service.storage]),
+		);
+		const share = COMPOSE_LIMITS.storageBytes / 4;
+		expect(storage.db).toEqual([
+			{
+				volume: "v-pgdata",
+				path: "/var/lib/postgresql/data",
+				sizeBytes: share,
+			},
+		]);
+		expect(storage.api?.map((mount) => mount.path)).toEqual([
+			"/cache",
+			"/documents",
+		]);
+		expect(storage.api?.[0]?.volume).toMatch(/^p-api-[0-9a-f]{12}$/);
+		expect(storage.web).toMatchObject([
+			{ path: "/tmp/uploads", sizeBytes: share },
+		]);
+		expect(app.notes).toEqual([
+			'service "api": /documents is scratch space; the files of ./docs-inbox are not copied',
+		]);
+	});
+
+	test("shares a named volume between services", () => {
+		const app = parseCompose(
+			`
+volumes: { shared: {} }
+services:
+  a: { image: x, volumes: ["shared:/data"] }
+  b: { image: x, depends_on: [a], volumes: ["shared:/srv/data"] }
+`,
+			"compose.yaml",
+		);
+		expect(app.services.map((s) => s.storage)).toEqual([
+			[
+				{
+					volume: "v-shared",
+					path: "/data",
+					sizeBytes: COMPOSE_LIMITS.storageBytes,
+				},
+			],
+			[
+				{
+					volume: "v-shared",
+					path: "/srv/data",
+					sizeBytes: COMPOSE_LIMITS.storageBytes,
+				},
+			],
+		]);
+	});
+
+	test.each([
+		[
+			"services:\n  app: { image: x, volumes: ['./data:/data'] }\n",
+			'service "app": volume "./data:/data" is a host path; services get no host paths. For scratch space there instead, add to the Compose file: x-petri: { storage: { app: [/data] } }',
+		],
+		[
+			"services:\n  app: { image: x, volumes: ['data:/data'] }\n",
+			'service "app" uses volume "data", which the top-level "volumes" doesn\'t declare',
+		],
+		[
+			"volumes: { data: { driver: nfs } }\nservices:\n  app: { image: x }\n",
+			/drivers, driver options and external volumes are not supported/,
+		],
+		[
+			"services:\n  app: { image: x, volumes: ['relative:path:ro'] }\n",
+			/"path" is not an absolute path/,
+		],
+		[
+			"services:\n  app: { image: x, volumes: [/data, /data/] }\n",
+			'service "app": "/data" is mounted twice',
+		],
+		[
+			"services:\n  app: { image: x, volumes: [{ type: npipe, target: /x }] }\n",
+			/volumes of type "npipe" are not supported/,
+		],
+		[
+			"services:\n  app: { image: x }\nx-petri: { storage: { other: [/data] } }\n",
+			/names "other", which is not a service/,
+		],
+		[
+			"services:\n  app: { image: x }\nx-petri: { storage: { app: [/] } }\n",
+			/"\/" is not an absolute path/,
+		],
+		[
+			`services:\n  app:\n    image: x\n    volumes: [${Array.from({ length: 9 }, (_, i) => `/d${i}`).join(", ")}]\n`,
+			/9 volumes; a culture may have at most 8/,
+		],
+	])("refuses storage it can't give: %#", (text, message) => {
+		expect(refusal(text)).toMatch(message);
 	});
 
 	test("reads merge keys", () => {
