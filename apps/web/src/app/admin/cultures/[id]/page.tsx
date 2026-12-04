@@ -22,6 +22,7 @@ import styles from "../../dashboard.module.css";
 import { BuildHistory } from "./build-history.tsx";
 import { BuildLog } from "./build-log.tsx";
 import { DeploymentActions } from "./deployment-actions.tsx";
+import { EnvSection } from "./env-section.tsx";
 import { LifecycleActions } from "./lifecycle-actions.tsx";
 import { RenameForm } from "./rename-form.tsx";
 import { RuntimeLog } from "./runtime-log.tsx";
@@ -193,6 +194,20 @@ export default async function DeploymentPage({
 				actions={current.actions}
 				zip={source.type === "zip"}
 			/>
+
+			<section className={styles.section}>
+				<Hand as="h2">Settings</Hand>
+				<EnvSection
+					// Fresh after a change, from here or elsewhere.
+					key={JSON.stringify(current.env)}
+					id={current.id}
+					env={current.env}
+					pending={current.envPending}
+					status={current.status}
+					canRestart={current.actions.includes("restart")}
+					changeable={renameable}
+				/>
+			</section>
 
 			<section className={styles.section}>
 				<Hand as="h2">History</Hand>

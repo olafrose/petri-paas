@@ -286,6 +286,78 @@ test("redeploy a new version to the same address", async ({
 	await expect(statusStamp(page)).toHaveText("deleted", { timeout: 60_000 });
 });
 
+test("settings and secrets reach the app; a restart applies a change", async ({
+	page,
+	context,
+}) => {
+	const secret = "s3cret-weather-key";
+	const project = unique("e2e-settings");
+	await page.goto("/admin/cultures/new");
+	await page.getByRole("button", { name: "ZIP upload" }).click();
+	await page.getByLabel("ZIP archive").setInputFiles(fixtureZip("settings"));
+	await page.getByLabel("Experiment").fill(project);
+	const settings = page.getByRole("group", { name: "Settings" });
+	await settings.getByRole("button", { name: "Add setting" }).click();
+	await settings.getByLabel("Name 1").fill("GREETING");
+	await settings.getByLabel("Value 1").fill("hello");
+	await settings.getByRole("button", { name: "Add setting" }).click();
+	await settings.getByLabel("Name 2").fill("WEATHER_KEY");
+	await settings.getByLabel("Value 2").fill(secret);
+	await settings.getByRole("checkbox").nth(1).check();
+	await expect(settings.getByLabel("Value 2")).toHaveAttribute(
+		"type",
+		"password",
+	);
+	await page.getByRole("button", { name: "Grow culture" }).click();
+	await expect(statusStamp(page)).toHaveText("ready", { timeout: 90_000 });
+
+	// Shown by name; the secret's value never.
+	const section = page.locator("section", {
+		has: page.getByRole("heading", { name: "Settings" }),
+	});
+	await expect(section.getByText("hello", { exact: true })).toBeVisible();
+	await expect(section.getByText("secret, set")).toBeVisible();
+	expect(await page.content()).not.toContain(secret);
+	// The app printed it; its output shows it masked.
+	const output = page.locator("section", { hasText: "App output" });
+	await expect(output.locator("pre")).toContainText("key is ***");
+
+	const url = (await page
+		.locator("dd a[target=_blank]")
+		.getAttribute("href")) as string;
+	const preview = await context.newPage();
+	await preview.goto(url);
+	await expect(preview.getByRole("heading")).toHaveText(`hello ${secret}`);
+
+	// A change, with the secret left as it is, waits for a restart.
+	await section.getByRole("button", { name: "Edit settings" }).click();
+	await expect(settings.getByLabel("Value 2")).toHaveAttribute(
+		"placeholder",
+		"unchanged",
+	);
+	await settings.getByLabel("Value 1").fill("bonjour");
+	await page.getByRole("button", { name: "Save settings" }).click();
+	await expect(section.getByText("bonjour", { exact: true })).toBeVisible();
+	await expect(
+		page.getByText("settings changed", { exact: true }),
+	).toBeVisible();
+	await section.getByRole("button", { name: "Restart" }).click();
+	await expect(page.getByText("settings changed", { exact: true })).toHaveCount(
+		0,
+		{
+			timeout: 60_000,
+		},
+	);
+	await expect(statusStamp(page)).toHaveText("ready", { timeout: 60_000 });
+	await preview.reload();
+	await expect(preview.getByRole("heading")).toHaveText(`bonjour ${secret}`);
+	await preview.close();
+
+	page.once("dialog", (dialog) => dialog.accept());
+	await page.getByRole("button", { name: "Delete" }).click();
+	await expect(statusStamp(page)).toHaveText("deleted", { timeout: 60_000 });
+});
+
 test("rename a culture and move it to another address", async ({
 	page,
 	context,

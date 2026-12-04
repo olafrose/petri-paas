@@ -87,6 +87,34 @@ describe("POST /deployments/upload", () => {
 		expect(await queuedJobs()).toBe(jobsBefore + 1);
 	});
 
+	test("takes the app's settings, secrets included", async () => {
+		const response = await upload({
+			settings: {
+				...settings,
+				env: [
+					{ name: "GREETING", value: "hello" },
+					{ name: "WEATHER_KEY", value: "s3cret-weather-key", secret: true },
+				],
+			},
+			archive: buildZip(validArchive),
+		});
+		expect(response.statusCode).toBe(201);
+		expect(response.json<Deployment>().env).toEqual([
+			{ name: "GREETING", secret: false, value: "hello" },
+			{ name: "WEATHER_KEY", secret: true, value: null },
+		]);
+	});
+
+	test("settings that can't be stored keep no archive", async () => {
+		const before = storedUploads().length;
+		const response = await upload({
+			settings: { ...settings, env: [{ name: "A", secret: true }] },
+			archive: buildZip(validArchive),
+		});
+		expect(response.statusCode).toBe(400);
+		expect(storedUploads()).toHaveLength(before);
+	});
+
 	test('defaults the name to "upload"', async () => {
 		const response = await upload({
 			settings,

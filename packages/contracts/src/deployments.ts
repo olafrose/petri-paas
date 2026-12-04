@@ -17,7 +17,13 @@ export const deploymentStatus = z.enum([
 
 export type DeploymentStatus = z.infer<typeof deploymentStatus>;
 
-export const deploymentAction = z.enum(["stop", "start", "redeploy", "delete"]);
+export const deploymentAction = z.enum([
+	"stop",
+	"start",
+	"restart",
+	"redeploy",
+	"delete",
+]);
 
 export type DeploymentAction = z.infer<typeof deploymentAction>;
 
@@ -74,6 +80,95 @@ export const buildSettings = z
 	})
 	.strict();
 
+/** Limits of a deployment's settings (`env`). */
+export const ENV_LIMITS = { entries: 100, bytes: 64 * 1024 } as const;
+
+/** Names petri. sets itself, or may in the future. */
+const RESERVED_ENV = /^(PORT$|PETRI_)/;
+
+export const envName = z
+	.string()
+	.max(255)
+	.regex(
+		/^[A-Za-z_][A-Za-z0-9_]*$/,
+		"Must be an environment variable name: letters, digits and _, not starting with a digit",
+	)
+	.refine((name) => !RESERVED_ENV.test(name), {
+		message: "PORT and names starting with PETRI_ are set by petri.",
+	});
+
+export const envEntryInput = z
+	.object({
+		name: envName,
+		value: z.string().max(ENV_LIMITS.bytes).optional().meta({
+			description:
+				"Required, except for a secret that is already set: without a value, it keeps the stored one",
+		}),
+		secret: z.boolean().default(false).meta({
+			description:
+				"Stored encrypted and never shown again; masked in the app's output",
+		}),
+	})
+	.strict();
+
+export type EnvEntryInput = z.infer<typeof envEntryInput>;
+
+const utf8 = new TextEncoder();
+
+export const envInput = z
+	.array(envEntryInput)
+	.max(ENV_LIMITS.entries)
+	.superRefine((entries, ctx) => {
+		const seen = new Set<string>();
+		let bytes = 0;
+		for (const [index, entry] of entries.entries()) {
+			if (seen.has(entry.name)) {
+				ctx.addIssue({
+					code: "custom",
+					path: [index, "name"],
+					message: `${entry.name} is given twice`,
+				});
+			}
+			seen.add(entry.name);
+			bytes += utf8.encode(entry.name + (entry.value ?? "")).length;
+		}
+		if (bytes > ENV_LIMITS.bytes) {
+			ctx.addIssue({
+				code: "custom",
+				message: `Settings may have ${ENV_LIMITS.bytes / 1024} KB in all`,
+			});
+		}
+	})
+	.meta({
+		description:
+			"The app's environment variables, set when its container is created. Culture URLs are public: demo data only.",
+	});
+
+export const envEntry = z
+	.object({
+		name: z.string(),
+		secret: z.boolean(),
+		value: z
+			.string()
+			.nullable()
+			.meta({ description: "Null for secrets: they are never shown" }),
+	})
+	.meta({ id: "EnvEntry" });
+
+export type EnvEntry = z.infer<typeof envEntry>;
+
+export const updateEnvBody = z
+	.object({
+		env: envInput.meta({
+			description:
+				"Replaces all settings. A secret sent without a value keeps the stored one.",
+		}),
+	})
+	.strict()
+	.meta({ id: "UpdateEnv" });
+
+export type UpdateEnvBody = z.infer<typeof updateEnvBody>;
+
 /** Lifetime of a temporary deployment, in hours. */
 export const TTL_HOURS = { default: 48, max: 720 } as const;
 
@@ -115,6 +210,7 @@ export const createDeploymentBody = z
 			mode: "temporary",
 			ttlHours: TTL_HOURS.default,
 		}),
+		env: envInput.default([]),
 	})
 	.strict()
 	.meta({ id: "CreateDeployment" });
@@ -139,6 +235,7 @@ export const uploadDeploymentSettings = z
 		directory: directory.optional(),
 		build: createDeploymentBody.shape.build,
 		lifecycle: createDeploymentBody.shape.lifecycle,
+		env: createDeploymentBody.shape.env,
 	})
 	.strict()
 	.meta({ id: "UploadDeploymentSettings" });
@@ -249,6 +346,11 @@ export const deployment = z
 		}),
 		lifecycleMode: lifecycleMode,
 		expiresAt: z.iso.datetime().nullable(),
+		env: z.array(envEntry),
+		envPending: z.boolean().meta({
+			description:
+				"The settings changed since the app was started: `restart` applies them (`start`, if stopped)",
+		}),
 		latestBuild: buildSummary.nullable().meta({
 			description:
 				"The newest build. While a ready deployment is redeployed, this is the new one: `queued` or `running`, next to the version that answers.",

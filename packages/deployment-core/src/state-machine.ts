@@ -8,6 +8,7 @@ import type { DeploymentStatus } from "@petri/database";
  *   queued → cloning → building → deploying → health_check → ready
  *      any step ─────────────────────────────────────────→ failed
  *   ready → stopped → deploying (start, no rebuild)
+ *   ready → deploying (restart: a new container, same image)
  *   ready | stopped | failed | expired → queued (redeploy)
  *   ready | stopped | failed → expired
  *   anything not yet deleting → deleting → deleted
@@ -40,7 +41,8 @@ export const TRANSITIONS: Readonly<
 	deploying: ["health_check", "failed", "deleting"],
 	health_check: ["ready", "failed", "deleting"],
 	// `failed` here: the container crashed after becoming ready.
-	ready: ["stopped", "failed", "queued", "expired", "deleting"],
+	// `deploying`: a restart, with the current settings.
+	ready: ["stopped", "deploying", "failed", "queued", "expired", "deleting"],
 	stopped: ["deploying", "queued", "expired", "deleting"],
 	failed: ["queued", "expired", "deleting"],
 	expired: ["queued", "deleting"],
@@ -64,11 +66,17 @@ export function isBuildStep(status: DeploymentStatus): boolean {
 }
 
 /** What a user can ask for. Each maps to one target status. */
-export type DeploymentAction = "stop" | "start" | "redeploy" | "delete";
+export type DeploymentAction =
+	| "stop"
+	| "start"
+	| "restart"
+	| "redeploy"
+	| "delete";
 
 const ACTION_TARGETS: Readonly<Record<DeploymentAction, DeploymentStatus>> = {
 	stop: "stopped",
 	start: "deploying",
+	restart: "deploying",
 	redeploy: "queued",
 	delete: "deleting",
 };
@@ -83,6 +91,7 @@ const ACTION_SOURCES: Readonly<
 > = {
 	stop: ["ready"],
 	start: ["stopped"],
+	restart: ["ready"],
 	redeploy: ["ready", "stopped", "failed", "expired"],
 	delete: [
 		"queued",

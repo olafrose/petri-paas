@@ -11,7 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildImage } from "@petri/build-engine";
-import { EventListener, type PetriEvent } from "@petri/database";
+import {
+	deployments,
+	EventListener,
+	type PetriEvent,
+	projects,
+} from "@petri/database";
 import { useTestDatabase } from "@petri/database/testing";
 import {
 	RUNTIME_LOGS_READY,
@@ -28,6 +33,7 @@ import {
 	test,
 	vi,
 } from "vitest";
+import { testSecrets } from "../../test/secrets.ts";
 import { deploymentLogsHandler } from "./deployment-logs.ts";
 
 const db = useTestDatabase();
@@ -45,7 +51,11 @@ const deploymentId = randomUUID();
 const events = new EventListener(inject("databaseUrl"));
 const received: PetriEvent[] = [];
 
-const handler = deploymentLogsHandler({ db, runtime, settings: { logsDir } });
+const handler = deploymentLogsHandler({
+	db,
+	runtime,
+	settings: { logsDir, secrets: testSecrets },
+});
 const run = (data: { deploymentId: string; lines: number }) => {
 	const requestId = randomUUID();
 	return handler({
@@ -128,6 +138,34 @@ describe("deployment.logs", () => {
 		await vi.waitFor(() =>
 			expect(received).toContainEqual({ type: RUNTIME_LOGS_READY, requestId }),
 		);
+	});
+
+	test("masks the app's secrets", async () => {
+		const [project] = await db
+			.insert(projects)
+			.values({ name: "Demo", slug: "logs-demo" })
+			.returning();
+		await db.insert(deployments).values({
+			id: deploymentId,
+			projectId: project?.id as string,
+			name: "logs",
+			subdomain: "logs-demo",
+			source: { type: "zip", uploadId: randomUUID() },
+			lifecycleMode: "permanent",
+			// Six characters: the shortest masked.
+			env: [
+				{
+					name: "TOKEN",
+					secret: true,
+					sealed: testSecrets.encrypt("TOKEN", "line-3"),
+				},
+				{ name: "PLAIN", secret: false, value: "line-4" },
+			],
+		});
+		const { result } = await run({ deploymentId, lines: 6 });
+		expect(result.text).not.toContain("line-3");
+		expect(result.text).toContain("***");
+		expect(result.text).toContain("line-4");
 	});
 
 	test("answers that there is no container", async () => {

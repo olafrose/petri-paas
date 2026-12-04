@@ -1,5 +1,6 @@
 import { loadConfigOrExit } from "@petri/config";
 import { createDatabase } from "@petri/database";
+import { SecretBox } from "@petri/deployment-core";
 import { CaddyEdgeProxy } from "@petri/edge-proxy";
 import { JobQueue } from "@petri/jobs";
 import { DockerRuntime } from "@petri/runtime";
@@ -8,6 +9,7 @@ import { workerConfigSchema } from "./config.ts";
 import { EdgeRouting } from "./edge-routing.ts";
 import { registerHandlers } from "./handlers/index.ts";
 import { syncRoutes } from "./route-sync.ts";
+import { missingSecretKeys } from "./secret-keys.ts";
 
 /** How often routes are checked against the database. */
 const ROUTE_SYNC_MS = 30_000;
@@ -16,6 +18,21 @@ const ROUTE_SYNC_MS = 30_000;
 const config = loadConfigOrExit(workerConfigSchema);
 const log = pino({ level: config.LOG_LEVEL, base: { service: "worker" } });
 const db = createDatabase(config.DATABASE_URL);
+
+// Without the keys its secrets were encrypted with, no app with secrets
+// could start again: refuse to run rather than fail them one by one.
+const secrets = new SecretBox(config.SECRETS_KEY);
+const missing = await missingSecretKeys(db, secrets);
+if (missing.length > 0) {
+	log.fatal(
+		{ missing },
+		"SECRETS_KEY lacks the keys of stored secrets: add them (new key first, old ones after), or enter these cultures' secrets again",
+	);
+	await db.$client.end();
+	process.exit(1);
+}
+if (!secrets.canEncrypt)
+	log.info("SECRETS_KEY is not set: apps can't have secrets");
 
 const runtime = new DockerRuntime(config.DOCKER_HOST);
 const edge = new EdgeRouting(
@@ -62,6 +79,7 @@ await registerHandlers(queue, {
 		buildkitHost: config.BUILDKIT_HOST,
 		buildctlPath: config.BUILDCTL_PATH,
 		workerContainer: config.WORKER_CONTAINER,
+		secrets,
 	},
 });
 // Every five minutes, once across all workers.

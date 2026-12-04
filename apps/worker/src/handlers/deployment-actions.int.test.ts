@@ -18,7 +18,7 @@ import {
 	projects,
 } from "@petri/database";
 import { useTestDatabase } from "@petri/database/testing";
-import { updateStatus } from "@petri/deployment-core";
+import { SecretBox, sealEnv, updateStatus } from "@petri/deployment-core";
 import { DockerClient, DockerRuntime } from "@petri/runtime";
 import { asc, eq } from "drizzle-orm";
 import { pino } from "pino";
@@ -32,6 +32,7 @@ import {
 	vi,
 } from "vitest";
 import { testEdge, viaEdge } from "../../test/edge.ts";
+import { testSecrets } from "../../test/secrets.ts";
 import { imageName } from "./app-runtime.ts";
 import {
 	deploymentDeleteHandler,
@@ -74,6 +75,7 @@ let settings: DeploymentRunSettings;
 
 beforeAll(() => {
 	settings = {
+		secrets: testSecrets,
 		workspaceDir: join(base, "workspaces"),
 		logsDir: join(base, "logs"),
 		uploadsDir: join(base, "uploads"),
@@ -168,6 +170,7 @@ async function ready(dockerfileText = WEB) {
 const ACTIONS = {
 	stop: { to: "stopped", handler: deploymentStopHandler },
 	start: { to: "deploying", handler: deploymentStartHandler },
+	restart: { to: "deploying", handler: deploymentStartHandler },
 	delete: { to: "deleting", handler: deploymentDeleteHandler },
 } as const;
 
@@ -176,7 +179,11 @@ async function request(action: keyof typeof ACTIONS, deploymentId: string) {
 }
 
 function runJob(action: keyof typeof ACTIONS, deploymentId: string) {
-	return ACTIONS[action].handler(deps())(job(deploymentId));
+	const data = {
+		deploymentId,
+		...(action === "restart" && { recreate: true }),
+	};
+	return ACTIONS[action].handler(deps())({ ...job(deploymentId), data });
 }
 
 async function perform(action: keyof typeof ACTIONS, deploymentId: string) {
@@ -288,6 +295,117 @@ describe("stop and start", { timeout: 120_000 }, () => {
 			to: "failed",
 			message: "The app's container no longer exists; deploy it again",
 		});
+	});
+});
+
+describe("settings", { timeout: 120_000 }, () => {
+	const SECRET = "s3cret-weather-key";
+	/** Serves its settings, and prints the secret, as careless apps do. */
+	const SHOWS_SETTINGS = dockerfile(
+		`echo "$GREETING $WEATHER_KEY" > /tmp/index.html; echo "key is $WEATHER_KEY"; exec httpd -f -p 8080 -h /tmp`,
+	);
+
+	async function setEnv(deploymentId: string, greeting: string) {
+		const [row] = await db
+			.select({ revision: deployments.envRevision })
+			.from(deployments)
+			.where(eq(deployments.id, deploymentId));
+		await db
+			.update(deployments)
+			.set({
+				env: sealEnv(
+					[
+						{ name: "GREETING", value: greeting, secret: false },
+						{ name: "WEATHER_KEY", value: SECRET, secret: true },
+					],
+					[],
+					testSecrets,
+				),
+				envRevision: (row?.revision ?? 0) + 1,
+			})
+			.where(eq(deployments.id, deploymentId));
+	}
+
+	async function runningRevision(deploymentId: string) {
+		const [row] = await db
+			.select({ running: deployments.runningEnvRevision })
+			.from(deployments)
+			.where(eq(deployments.id, deploymentId));
+		return row?.running;
+	}
+
+	test("the app gets them; a restart applies a change", async () => {
+		const deployment = await queued(SHOWS_SETTINGS);
+		const { deploymentId, buildId, subdomain } = deployment;
+		await setEnv(deploymentId, "hello");
+		await deployment.run();
+		expect(await statusOf(deploymentId)).toBe("ready");
+		expect(await answers(deploymentId)).toBe(`hello ${SECRET}\n`);
+		expect(await runningRevision(deploymentId)).toBe(1);
+		const before = await runtime.inspect(deploymentId);
+		expect(before?.envRevision).toBe(1);
+
+		await setEnv(deploymentId, "bonjour");
+		await perform("restart", deploymentId);
+		expect(await statusOf(deploymentId)).toBe("ready");
+		expect(await answers(deploymentId)).toBe(`bonjour ${SECRET}\n`);
+		const after = await runtime.inspect(deploymentId);
+		expect(after?.id).not.toBe(before?.id);
+		expect(after?.buildId).toBe(buildId);
+		expect(after?.restartPolicy).toBe("unless-stopped");
+		expect(await runningRevision(deploymentId)).toBe(2);
+		expect((await viaEdge(subdomain)).status).toBe(200);
+		expect(buildLog(buildId)).toContain(
+			"[petri] Restarting the app with its current settings",
+		);
+	});
+
+	test("a start after a change creates a new container", async () => {
+		const deployment = await queued(SHOWS_SETTINGS);
+		const { deploymentId } = deployment;
+		await setEnv(deploymentId, "hello");
+		await deployment.run();
+		await perform("stop", deploymentId);
+		const before = await runtime.inspect(deploymentId);
+
+		await setEnv(deploymentId, "hej");
+		await perform("start", deploymentId);
+		expect(await statusOf(deploymentId)).toBe("ready");
+		expect(await answers(deploymentId)).toBe(`hej ${SECRET}\n`);
+		expect((await runtime.inspect(deploymentId))?.id).not.toBe(before?.id);
+	});
+
+	test("secrets are masked in the app's output in the build log", async () => {
+		const deployment = await queued(
+			dockerfile('echo "key is $WEATHER_KEY"; exit 3'),
+		);
+		await setEnv(deployment.deploymentId, "hello");
+		await deployment.run();
+		expect(await statusOf(deployment.deploymentId)).toBe("failed");
+		const log = buildLog(deployment.buildId);
+		expect(log).toContain("key is ***");
+		expect(log).not.toContain(SECRET);
+	});
+
+	test("a secret the worker can't decrypt fails the start with a reason", async () => {
+		const deployment = await queued(WEB);
+		await db
+			.update(deployments)
+			.set({
+				env: [
+					{
+						name: "A",
+						secret: true,
+						sealed: new SecretBox([Buffer.alloc(32, 9)]).encrypt("A", "x"),
+					},
+				],
+			})
+			.where(eq(deployments.id, deployment.deploymentId));
+		await deployment.run();
+		expect(await statusOf(deployment.deploymentId)).toBe("failed");
+		expect(buildLog(deployment.buildId)).toContain(
+			"encrypted with a key the server no longer has",
+		);
 	});
 });
 

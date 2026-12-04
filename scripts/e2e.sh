@@ -100,6 +100,7 @@ sql "create database \"$DB_NAME\""
 export NODE_ENV=test LOG_LEVEL=info DATABASE_URL API_PORT \
 	PUBLIC_URL="http://localhost:$WEB_PORT" \
 	AUTH_SECRET="e2e-secret-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
+	SECRETS_KEY="$(head -c 32 /dev/urandom | base64)" \
 	UPLOADS_DIR="$WORK/uploads" LOGS_DIR="$WORK/logs" WORKSPACE_DIR="$WORK/ws"
 node_run() { # dir, script and its arguments
 	dir=$1

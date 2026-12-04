@@ -1092,10 +1092,20 @@ never returned, and masked in its runtime logs; a changed setting
 reaches the app after a restart (integration tests, end-to-end test
 for the form).
 
-**To decide** (owner): one key, or a list so the key can be changed
-without losing the secrets (new secrets with the first, old ones still
-read with the others; a script re-encrypts). Proposed: a list from the
-start; it costs little now and much later.
+**Decided** (building it; the owner took the proposals): `SECRETS_KEY`
+is a list, and `reencrypt-secrets` (`pnpm secrets:reencrypt`) moves the
+secrets to its first key. It is optional: without it, plain settings
+work and secrets are refused with a reason, so an upgrade needs no new
+variable. The worker refuses to start while a stored secret needs a key
+it lacks, naming the key and the cultures; one it can't decrypt anyway
+fails the culture's start with a reason. Settings are a column of the
+culture with a revision; the container carries the revision it was
+created with, so `envPending` and a `start` know whether it is current.
+A restart replaces the container (no build, no new version next to the
+old one): the app is unreachable for the seconds of its health check,
+and it is refused while a build runs. The history records "Settings
+added A; changed B; removed C". The culture form takes settings too,
+so an app that needs them is healthy on its first start.
 
 ### 6.2 Apps with several containers
 

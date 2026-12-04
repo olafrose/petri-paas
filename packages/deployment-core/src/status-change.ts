@@ -36,7 +36,12 @@ export class InvalidTransitionError extends Error {
 export type DeploymentUpdates = Partial<
 	Pick<
 		typeof deployments.$inferInsert,
-		"imageId" | "containerId" | "routeId" | "expiresAt" | "source"
+		| "imageId"
+		| "containerId"
+		| "routeId"
+		| "expiresAt"
+		| "source"
+		| "runningEnvRevision"
 	>
 >;
 

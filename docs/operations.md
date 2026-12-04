@@ -111,6 +111,7 @@ LOG_LEVEL=info
 PUBLIC_URL=https://petri.example.com
 PREVIEW_BASE_URL=https://app.example.com
 AUTH_SECRET=...            # openssl rand -base64 32
+SECRETS_KEY=...            # openssl rand -base64 32 (apps' secrets)
 POSTGRES_PASSWORD=...      # openssl rand -hex 24
 NPM_ADDRESS=192.168.0.5
 # Published on the VM's LAN address, for NPM:
@@ -121,8 +122,11 @@ EDGE_BIND=192.168.0.10
 The development values in `.env.example` (`DATABASE_URL`, `API_HOST`,
 `TRUST_PROXY`) are ignored: `docker-compose.yml` sets its own.
 
-Keep `.env` private (`chmod 600 .env`): it holds the database password
-and the session secret.
+Keep `.env` private (`chmod 600 .env`): it holds the database password,
+the session secret and the key of the apps' secrets. Keep a copy of
+`SECRETS_KEY` somewhere safe, apart from the database backups: without
+it, the apps' secrets can't be read, and the worker refuses to start
+while any culture has one.
 
 ## 3. Install the firewall
 
@@ -277,6 +281,10 @@ sudo scripts/install-firewall.sh   # if infrastructure/firewall changed
 Without options, `install-firewall.sh` keeps the access rules from the
 first installation and applies the rest atomically.
 
+**Since 6.1** apps can have settings and secrets. Add `SECRETS_KEY` to
+`.env` (`openssl rand -base64 32`) before upgrading; without it, apps
+can't have secrets, and everything else works as before.
+
 To pin a version, set `PETRI_TAG=sha-<commit>` in `.env` (tags are on
 the GHCR package pages); `PETRI_TAG=main` follows `main`.
 
@@ -298,6 +306,19 @@ the `petri_uploads` and `petri_build-logs` volumes.
 docker compose exec -T postgres pg_dump -U petri petri | gzip > petri-$(date +%F).sql.gz
 ```
 
+The apps' secrets are in the dump, encrypted with `SECRETS_KEY`: keep
+the key apart from the dump, and both.
+
+**Changing `SECRETS_KEY`:** put a new key in front of the old one,
+comma-separated (`SECRETS_KEY=<new>,<old>`), and `docker compose up -d`.
+New secrets use the new key; the old one still reads the others. Then
+encrypt them again with the new key, remove the old one from `.env`, and
+`docker compose up -d` once more:
+
+```bash
+docker compose exec api node dist/cli/reencrypt-secrets.js
+```
+
 ## Troubleshooting
 
 - **Docker doesn't start after a reboot:** the firewall rules couldn't
@@ -314,6 +335,12 @@ docker compose exec -T postgres pg_dump -U petri petri | gzip > petri-$(date +%F
   its build (e.g. a restart). Redeploy it. The worker's reconciliation
   runs at startup and every five minutes;
   `docker compose logs worker | grep reconciled` shows what it changed.
+- **The worker exits with "SECRETS_KEY lacks the keys of stored
+  secrets":** `SECRETS_KEY` is missing, or lacks the key some cultures'
+  secrets were encrypted with; the log names the key's id and the
+  cultures. Put the key back. If it is lost: set a new one, and enter
+  those cultures' secrets again on their pages (the API runs without the
+  worker); the worker starts once none needs the lost key.
 - **After a reboot:** Docker starts the apps again by itself and the
   worker restores their routes; nothing to do.
 - **Every sign-in counts against one rate limit:** `NPM_ADDRESS` is

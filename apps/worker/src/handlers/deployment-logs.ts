@@ -1,6 +1,7 @@
 import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Database, publishEvent } from "@petri/database";
+import { maskSecrets, type SecretBox } from "@petri/deployment-core";
 import {
 	type JobHandler,
 	RUNTIME_LOGS_READY,
@@ -8,6 +9,7 @@ import {
 	runtimeLogsPath,
 } from "@petri/jobs";
 import { DockerApiError, type DockerRuntime } from "@petri/runtime";
+import { secretValues } from "./app-runtime.ts";
 
 /** At most this much output per answer; older lines are cut. */
 export const MAX_RUNTIME_LOG_BYTES = 1024 * 1024;
@@ -17,11 +19,13 @@ const KEEP_ANSWERS_MS = 5 * 60 * 1000;
 /**
  * Answers the API's request for an app's last lines of output: writes
  * them to the logs volume and says so. The API has no Docker access.
+ * The app's secret settings are masked: an app that prints its own
+ * secret shouldn't hand it to everyone who reads its output.
  */
 export function deploymentLogsHandler(deps: {
 	db: Database;
 	runtime: DockerRuntime;
-	settings: { logsDir: string };
+	settings: { logsDir: string; secrets: SecretBox };
 }): JobHandler<"deployment.logs"> {
 	const { db, runtime, settings } = deps;
 	return async (job) => {
@@ -46,7 +50,10 @@ export function deploymentLogsHandler(deps: {
 				throw error;
 			});
 			if (output !== null) {
-				const { text, truncated } = keepEnd(shortenTimes(output));
+				const secrets = await secretValues(db, settings.secrets, deploymentId);
+				const { text, truncated } = keepEnd(
+					shortenTimes(maskSecrets(output, secrets)),
+				);
 				Object.assign(result, {
 					container: { status: container.status, running: container.running },
 					text,

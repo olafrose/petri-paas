@@ -1,6 +1,7 @@
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
 import type { Database, EventListener } from "@petri/database";
+import { SecretBox } from "@petri/deployment-core";
 import type { JobQueue } from "@petri/jobs";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import {
@@ -43,6 +44,8 @@ export interface AppOptions {
 	publicUrl: string;
 	/** Previews are served at <subdomain>.<this URL's host>. */
 	previewBaseUrl: string;
+	/** Seals apps' secrets. Default: no key, so secrets are refused. */
+	secrets?: SecretBox;
 	/** The commit this build is from, shown in the settings. */
 	commit?: string | undefined;
 	/** Minimum seconds between polls of an access request (default 5). */
@@ -63,6 +66,7 @@ export async function buildApp({
 	uploads,
 	publicUrl,
 	previewBaseUrl,
+	secrets = new SecretBox([]),
 	commit,
 	accessPollIntervalSeconds,
 	trustProxy = [],
@@ -124,6 +128,7 @@ export async function buildApp({
 		db,
 		jobs,
 		previewBaseUrl,
+		secrets,
 		events,
 	});
 	await app.register(deploymentLiveRoutes, {
@@ -139,6 +144,7 @@ export async function buildApp({
 		db,
 		jobs,
 		previewBaseUrl,
+		secrets,
 		...uploads,
 	});
 	await app.register(apiKeyRoutes, { prefix, db });

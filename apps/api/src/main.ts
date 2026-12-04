@@ -4,6 +4,7 @@ import {
 	EventListener,
 	migrateDatabase,
 } from "@petri/database";
+import { SecretBox } from "@petri/deployment-core";
 import { JobQueue } from "@petri/jobs";
 import { buildApp } from "./app.ts";
 import { createAuth } from "./auth/auth.ts";
@@ -34,6 +35,7 @@ const app = await buildApp({
 	uploads: { uploadsDir: config.UPLOADS_DIR },
 	publicUrl: config.PUBLIC_URL,
 	previewBaseUrl: config.PREVIEW_BASE_URL,
+	secrets: new SecretBox(config.SECRETS_KEY),
 	commit: config.PETRI_COMMIT,
 	trustProxy: config.TRUST_PROXY,
 	logger: { level: config.LOG_LEVEL },

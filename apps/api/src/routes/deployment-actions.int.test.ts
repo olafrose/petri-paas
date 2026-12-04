@@ -17,9 +17,30 @@ const ctx = useTestApp();
 const UNKNOWN_ID = "0190a0e0-0000-7000-8000-000000000000";
 
 const ACTIONS = {
-	stop: { method: "POST", path: "/stop", to: "stopped" },
-	start: { method: "POST", path: "/start", to: "deploying" },
-	delete: { method: "DELETE", path: "", to: "deleting" },
+	stop: {
+		method: "POST",
+		path: "/stop",
+		to: "stopped",
+		job: { name: "deployment.stop" },
+	},
+	start: {
+		method: "POST",
+		path: "/start",
+		to: "deploying",
+		job: { name: "deployment.start" },
+	},
+	restart: {
+		method: "POST",
+		path: "/restart",
+		to: "deploying",
+		job: { name: "deployment.start", recreate: true },
+	},
+	delete: {
+		method: "DELETE",
+		path: "",
+		to: "deleting",
+		job: { name: "deployment.delete" },
+	},
 } as const;
 type Action = keyof typeof ACTIONS;
 
@@ -27,6 +48,7 @@ type Action = keyof typeof ACTIONS;
 const ALLOWED_FROM: Record<Action, DeploymentStatus[]> = {
 	stop: ["ready"],
 	start: ["stopped"],
+	restart: ["ready"],
 	delete: [
 		"queued",
 		"cloning",
@@ -103,8 +125,9 @@ describe.each(Object.keys(ACTIONS) as Action[])("%s", (action) => {
 			expect(response.statusCode).toBe(202);
 			expect(response.json<Deployment>().status).toBe(ACTIONS[action].to);
 			expect(await statusOf(id)).toBe(ACTIONS[action].to);
+			const { name, ...data } = ACTIONS[action].job;
 			expect(await jobsFor(id)).toEqual([
-				{ name: `deployment.${action}`, data: { deploymentId: id } },
+				{ name, data: { deploymentId: id, ...data } },
 			]);
 		} else {
 			expect(response.statusCode).toBe(409);

@@ -29,6 +29,36 @@ export const previewSchema = z.object({
 		),
 });
 
+/**
+ * Variables for services that store or read apps' secrets: a
+ * comma-separated list of keys, 32 random bytes each in base64. The first
+ * encrypts; the others only decrypt, while secrets are moved to a new
+ * key. Unset: apps can't have secrets.
+ */
+export const secretsSchema = z.object({
+	SECRETS_KEY: z
+		.string()
+		.optional()
+		.transform((value, ctx) => {
+			const keys: Buffer[] = [];
+			for (const [index, part] of (value ?? "").split(",").entries()) {
+				const text = part.trim();
+				if (!text) continue;
+				const key = Buffer.from(text, "base64");
+				if (key.length !== 32 || key.toString("base64") !== text) {
+					// Never the value: it is a secret.
+					ctx.addIssue({
+						code: "custom",
+						message: `Key ${index + 1} is not 32 bytes in base64 (generate one with: openssl rand -base64 32)`,
+					});
+					return z.NEVER;
+				}
+				keys.push(key);
+			}
+			return keys;
+		}),
+});
+
 export class ConfigError extends Error {
 	readonly issues: readonly string[];
 
