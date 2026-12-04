@@ -1,4 +1,5 @@
 import {
+	COMPOSE_LIMITS,
 	DEFAULT_BUILD_TIMEOUT_MS,
 	DEFAULT_GIT_LIMITS,
 	DEFAULT_ZIP_LIMITS,
@@ -39,6 +40,11 @@ export const settingsRoutes: FastifyPluginAsyncZod<{
 				memoryBytes: DEFAULT_LIMITS.memoryBytes,
 				cpus: DEFAULT_LIMITS.cpus,
 				processes: DEFAULT_LIMITS.pids,
+			},
+			compose: {
+				maxServices: COMPOSE_LIMITS.services,
+				memoryBytes: COMPOSE_LIMITS.memoryBytes,
+				buildTimeoutSeconds: toSeconds(DEFAULT_BUILD_TIMEOUT_MS),
 			},
 			healthCheck: { timeoutSeconds: toSeconds(DEFAULT_HEALTH_TIMEOUT_MS) },
 			temporaryTtlHours: { ...TTL_HOURS },

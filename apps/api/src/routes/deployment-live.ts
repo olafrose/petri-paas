@@ -5,6 +5,7 @@ import {
 	type DeploymentEvent,
 	errorResponse,
 	idParams,
+	serviceName,
 } from "@petri/contracts";
 import {
 	builds,
@@ -74,9 +75,36 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 	 * Asks the worker for the app's last lines and waits for its answer:
 	 * the event, or the file appearing if the event got lost.
 	 */
+	/**
+	 * A service the app runs: of the build the worker reads output from
+	 * (its latest live one, else its latest).
+	 */
+	async function checkService(deploymentId: string, service: string) {
+		const [build] = await db
+			.select({ services: builds.services })
+			.from(builds)
+			.where(eq(builds.deploymentId, deploymentId))
+			.orderBy(
+				desc(eq(builds.status, "succeeded")),
+				desc(builds.createdAt),
+				desc(builds.id),
+			)
+			.limit(1);
+		const names = build?.services?.map((entry) => entry.name) ?? [];
+		if (names.includes(service)) return;
+		throw new ApiError(
+			400,
+			"unknown_service",
+			names.length > 0
+				? `The app has no service "${service}"; its services are ${names.join(", ")}`
+				: "The app is one container: `service` is for apps from a Compose file",
+		);
+	}
+
 	async function askWorker(
 		deploymentId: string,
 		lines: number,
+		service: string | undefined,
 	): Promise<RuntimeLogsResult | null> {
 		const requestId = randomUUID();
 		const path = runtimeLogsPath(logsDir, requestId);
@@ -93,7 +121,12 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 				wake();
 		});
 		try {
-			await jobs.send("deployment.logs", { deploymentId, requestId, lines });
+			await jobs.send("deployment.logs", {
+				deploymentId,
+				requestId,
+				lines,
+				...(service && { service }),
+			});
 			const deadline = Date.now() + runtimeLogsTimeoutMs;
 			while (Date.now() < deadline) {
 				const result = await read();
@@ -236,7 +269,7 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 					"",
 					"`source=build` (default): the build's log. Pass `offset` (from the `x-log-offset` header of the previous response) to get only what was added since, e.g. to follow a running build.",
 					"",
-					"`source=runtime`: the app's last `lines` lines of output (stdout and stderr), each starting with its time in UTC; at most 1 MB. The `x-container-status` header says whether the app is running. A deployment without a container (not built yet, failed, deleted) answers 409 with code `no_container`.",
+					"`source=runtime`: the app's last `lines` lines of output (stdout and stderr), each starting with its time in UTC; at most 1 MB. The `x-container-status` header says whether the app is running. A deployment without a container (not built yet, failed, deleted) answers 409 with code `no_container`. For an app from a Compose file, `service` chooses whose output (by default the public service's); the `x-service` header names it.",
 				].join("\n"),
 				params: idParams,
 				querystring: z.object({
@@ -258,6 +291,10 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 						.max(1000)
 						.default(200)
 						.meta({ description: "App output: how many of the last lines" }),
+					service: serviceName.optional().meta({
+						description:
+							"App output of a Compose app: this service's (see `latestBuild.services`)",
+					}),
 				}),
 				response: {
 					200: z.string().meta({ description: "Log text (text/plain)" }),
@@ -278,7 +315,9 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 			if (request.query.source === "runtime") {
 				const known = NO_CONTAINER[exists.status];
 				if (known) throw new ApiError(409, "no_container", known);
-				const result = await askWorker(id, request.query.lines);
+				const { service } = request.query;
+				if (service) await checkService(id, service);
+				const result = await askWorker(id, request.query.lines, service);
 				if (!result) {
 					throw new ApiError(
 						503,
@@ -299,6 +338,7 @@ export const deploymentLiveRoutes: FastifyPluginAsyncZod<LiveOptions> = async (
 					.serializer((payload) => String(payload))
 					.header("content-type", "text/plain; charset=utf-8")
 					.header("x-container-status", result.container.status)
+					.header("x-service", result.service ?? "")
 					.header("x-log-truncated", String(result.truncated))
 					.send(result.text);
 			}

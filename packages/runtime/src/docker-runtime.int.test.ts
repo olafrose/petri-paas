@@ -320,3 +320,29 @@ test("callers cannot loosen the security settings", () => {
 	expect(body.HostConfig.CapDrop).toEqual(["ALL"]);
 	expect(body.HostConfig.Binds).toEqual([]);
 });
+
+test("a service keeps the fixed settings and gets its name on the network", () => {
+	const body = createBody({
+		deploymentId: "d",
+		buildId: "b",
+		service: "db",
+		image: "x",
+		network: "n",
+		command: ["postgres"],
+		healthcheck: { test: ["CMD-SHELL", "pg_isready"], intervalNs: 1e9 },
+		limits: { memoryBytes: 256 * 1024 * 1024 },
+	});
+	expect(body.NetworkingConfig).toEqual({
+		EndpointsConfig: { n: { Aliases: ["db"] } },
+	});
+	expect(body.Labels["dev.petri.service"]).toBe("db");
+	expect(body.Cmd).toEqual(["postgres"]);
+	expect(body.Healthcheck).toMatchObject({ Interval: 1e9, Retries: 0 });
+	expect(body.HostConfig).toMatchObject({
+		Memory: 256 * 1024 * 1024,
+		Privileged: false,
+		CapDrop: ["ALL"],
+		Binds: [],
+		PortBindings: {},
+	});
+});

@@ -78,6 +78,13 @@
       "when": 1796380511076,
       "tag": "0010_deployment_env",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796396294025,
+      "tag": "0011_compose_services",
+      "breakpoints": true
     }
   ]
 }

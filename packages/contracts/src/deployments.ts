@@ -55,17 +55,43 @@ export const gitSource = z
 	})
 	.strict();
 
-export const buildStrategy = z.enum(["auto", "dockerfile", "buildpacks"]).meta({
-	description:
-		"`auto` builds the Dockerfile if the build directory has one, else with buildpacks (Paketo: Node.js, Python, Go, Java, Ruby, PHP, .NET); `dockerfile` or `buildpacks` insists on one",
-});
+export const buildStrategy = z
+	.enum(["auto", "dockerfile", "buildpacks", "compose"])
+	.meta({
+		description:
+			"`auto` builds the Dockerfile if the build directory has one, else the services of a Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`) if it has one, else with buildpacks (Paketo: Node.js, Python, Go, Java, Ruby, PHP, .NET); `dockerfile`, `buildpacks` or `compose` insists on one",
+	});
+
+/**
+ * A Compose service's name: lower case, as image and host names need
+ * (the build checks the rest).
+ */
+export const serviceName = z
+	.string()
+	.max(32)
+	.regex(
+		/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/,
+		"Must be a service of the app's Compose file",
+	);
 
 export const buildSettings = z
 	.object({
 		strategy: buildStrategy.default("auto"),
+		compose: z
+			.string()
+			.max(255)
+			.regex(
+				/^(?!\/)(?!.*(^|\/)\.\.(\/|$))[A-Za-z0-9._\-/]*\.ya?ml$/,
+				"Must be a .yml or .yaml file inside the build directory, without ..",
+			)
+			.optional()
+			.meta({
+				description:
+					"The Compose file, relative to the build directory, if not one of the usual names",
+			}),
 		port: z.number().int().min(1).max(65535).optional().meta({
 			description:
-				"HTTP port the app listens on. Dockerfile builds default to the first `EXPOSE`d port; buildpack builds set `PORT` to it, 8080 by default.",
+				"HTTP port the app listens on. Dockerfile builds default to the first `EXPOSE`d port; buildpack builds set `PORT` to it, 8080 by default. For a Compose file: the public service's port, unless `x-petri` names one.",
 		}),
 		args: z
 			.record(
@@ -108,6 +134,10 @@ export const envEntryInput = z
 			description:
 				"Stored encrypted and never shown again; masked in the app's output",
 		}),
+		service: serviceName.optional().meta({
+			description:
+				"Apps from a Compose file: only for this service. Without one, for all services.",
+		}),
 	})
 	.strict();
 
@@ -122,14 +152,15 @@ export const envInput = z
 		const seen = new Set<string>();
 		let bytes = 0;
 		for (const [index, entry] of entries.entries()) {
-			if (seen.has(entry.name)) {
+			const key = `${entry.service ?? ""}/${entry.name}`;
+			if (seen.has(key)) {
 				ctx.addIssue({
 					code: "custom",
 					path: [index, "name"],
-					message: `${entry.name} is given twice`,
+					message: `${entry.name} is given twice${entry.service ? ` for ${entry.service}` : ""}`,
 				});
 			}
-			seen.add(entry.name);
+			seen.add(key);
 			bytes += utf8.encode(entry.name + (entry.value ?? "")).length;
 		}
 		if (bytes > ENV_LIMITS.bytes) {
@@ -152,6 +183,9 @@ export const envEntry = z
 			.string()
 			.nullable()
 			.meta({ description: "Null for secrets: they are never shown" }),
+		service: z.string().nullable().meta({
+			description: "The service it is for; null: all of them",
+		}),
 	})
 	.meta({ id: "EnvEntry" });
 
@@ -266,10 +300,27 @@ export const buildSummary = z
 			.nullable()
 			.meta({ description: "Git branch, tag or commit asked for" }),
 		commit: z.string().nullable().meta({ description: "Git commit built" }),
-		provider: z.enum(["dockerfile", "buildpack"]).nullable().meta({
+		provider: z.enum(["dockerfile", "buildpack", "compose"]).nullable().meta({
 			description:
-				"What builds it: the Dockerfile or buildpacks. Null until the build has chosen (see `build.strategy`).",
+				"What builds it: the Dockerfile, buildpacks or a Compose file. Null until the build has chosen (see `build.strategy`).",
 		}),
+		services: z
+			.array(
+				z.object({
+					name: z.string(),
+					public: z.boolean().meta({
+						description: "Gets the preview address and the health check",
+					}),
+					image: z.string().nullable().meta({
+						description: "The image it runs; null: built from the source",
+					}),
+				}),
+			)
+			.nullable()
+			.meta({
+				description:
+					"The services of an app from a Compose file, in start order; null for an app of one container",
+			}),
 		createdAt: z.iso.datetime(),
 		startedAt: z.iso.datetime().nullable(),
 		finishedAt: z.iso.datetime().nullable(),
@@ -341,6 +392,7 @@ export const deployment = z
 		source: deploymentSource,
 		build: z.object({
 			strategy: buildStrategy,
+			compose: z.string().nullable(),
 			port: z.number().int().nullable(),
 			args: z.record(z.string(), z.string()),
 		}),

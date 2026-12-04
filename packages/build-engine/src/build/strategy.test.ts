@@ -64,6 +64,48 @@ describe("auto", () => {
 	});
 });
 
+describe("compose", () => {
+	test("auto picks a Compose file without a Dockerfile", async () => {
+		const dir = context({
+			"docker-compose.yml": "services: {}\n",
+			"compose.yaml": "services: {}\n",
+		});
+		expect(await chooseStrategy(dir, "auto")).toEqual({
+			provider: "compose",
+			reason: "No Dockerfile: building the services of compose.yaml",
+			composeFile: "compose.yaml",
+		});
+		const both = context({
+			Dockerfile: "FROM scratch\n",
+			"compose.yaml": "services: {}\n",
+		});
+		expect(await chooseStrategy(both, "auto")).toMatchObject({
+			provider: "dockerfile",
+		});
+	});
+
+	test("compose uses the named file, even next to a Dockerfile", async () => {
+		const dir = context({
+			Dockerfile: "FROM scratch\n",
+			"demo.yml": "services: {}\n",
+		});
+		expect(await chooseStrategy(dir, "compose", "demo.yml")).toMatchObject({
+			provider: "compose",
+			composeFile: "demo.yml",
+		});
+		const missing = await refusal(chooseStrategy(dir, "compose"));
+		expect(missing.code).toBe("invalid_compose");
+		expect(missing.message).toMatch(/^No Compose file found/);
+	});
+
+	test("refuses a Compose file that leads out of the build directory", async () => {
+		const dir = context();
+		symlinkSync("/etc", join(dir, "etc"));
+		const error = await refusal(chooseStrategy(dir, "compose", "etc/hosts"));
+		expect(error.message).toContain("points outside the build directory");
+	});
+});
+
 describe("chosen", () => {
 	test("dockerfile needs one", async () => {
 		const error = await refusal(chooseStrategy(context(), "dockerfile"));

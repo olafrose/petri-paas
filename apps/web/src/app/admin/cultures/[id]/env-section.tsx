@@ -21,9 +21,12 @@ export function EnvSection({
 	status,
 	canRestart,
 	changeable,
+	services,
 }: {
 	id: string;
 	env: EnvEntry[];
+	/** A Compose app's services: settings can be for one of them. */
+	services: string[];
 	/** Changed since the app was started (`envPending`). */
 	pending: boolean;
 	status: DeploymentStatus;
@@ -95,6 +98,7 @@ export function EnvSection({
 					onChange={setRows}
 					errors={fields}
 					disabled={busy !== null}
+					services={services}
 				/>
 				{error && (
 					<p role="alert" className={styles.error}>

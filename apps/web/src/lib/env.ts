@@ -9,13 +9,22 @@ export interface EnvRow {
 	secret: boolean;
 	/** A secret that is already set: left empty, it keeps its value. */
 	stored: boolean;
+	/** A Compose app's service it is for; "" for all. */
+	service: string;
 }
 
 let next = 0;
 const newKey = () => `row-${++next}`;
 
 export function emptyRow(): EnvRow {
-	return { key: newKey(), name: "", value: "", secret: false, stored: false };
+	return {
+		key: newKey(),
+		name: "",
+		value: "",
+		secret: false,
+		stored: false,
+		service: "",
+	};
 }
 
 /** Rows for the settings the API shows (secrets without their value). */
@@ -26,6 +35,7 @@ export function rowsFrom(env: readonly EnvEntry[]): EnvRow[] {
 		value: entry.value ?? "",
 		secret: entry.secret,
 		stored: entry.secret,
+		service: entry.service ?? "",
 	}));
 }
 
@@ -38,9 +48,10 @@ export function envInput(rows: readonly EnvRow[]): EnvEntryInput[] {
 		.filter((row) => row.name.trim() !== "" || row.value !== "")
 		.map((row) => {
 			const name = row.name.trim();
+			const service = row.service ? { service: row.service } : {};
 			if (row.secret && row.stored && row.value === "") {
-				return { name, secret: true };
+				return { name, secret: true, ...service };
 			}
-			return { name, value: row.value, secret: row.secret };
+			return { name, value: row.value, secret: row.secret, ...service };
 		});
 }

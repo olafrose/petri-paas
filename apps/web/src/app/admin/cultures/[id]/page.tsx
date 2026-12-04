@@ -57,6 +57,13 @@ export default async function DeploymentPage({
 		apiGet(`/api/v1/deployments/${id}/builds`, buildList, options),
 	]);
 	const { source, latestBuild } = current;
+	// A Compose app's services: of the version that runs, else the newest.
+	const runningServices =
+		(
+			buildHistory.items.find((build) => build.status === "succeeded") ??
+			latestBuild
+		)?.services ?? [];
+	const services = runningServices.map((service) => service.name);
 	const active = isActive(current.status);
 	// A redeploy of a ready culture: the new build runs next to it.
 	const building =
@@ -206,6 +213,7 @@ export default async function DeploymentPage({
 					status={current.status}
 					canRestart={current.actions.includes("restart")}
 					changeable={renameable}
+					services={services}
 				/>
 			</section>
 
@@ -220,6 +228,7 @@ export default async function DeploymentPage({
 				<RuntimeLog
 					key={`${current.status}:${latestBuild?.id}:${latestBuild?.status}`}
 					deploymentId={current.id}
+					services={runningServices}
 				/>
 			</section>
 

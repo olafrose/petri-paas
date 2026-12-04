@@ -65,6 +65,7 @@ export const buildStatus = pgEnum("build_status", [
 export const buildProvider = pgEnum("build_provider", [
 	"dockerfile",
 	"buildpack",
+	"compose",
 ]);
 
 /** Where a deployment's source comes from. Stored as JSON. */
@@ -88,8 +89,13 @@ export type DeploymentSource =
 
 /** How to build a deployment. Stored as JSON. */
 export interface BuildOptions {
-	/** "auto" uses the Dockerfile if present, else buildpacks. */
-	strategy: "auto" | "dockerfile" | "buildpacks";
+	/**
+	 * "auto" uses the Dockerfile if present, else a Compose file if
+	 * present, else buildpacks.
+	 */
+	strategy: "auto" | "dockerfile" | "buildpacks" | "compose";
+	/** The Compose file, relative to the build directory, if not a usual name. */
+	compose?: string;
 	/**
 	 * Build arguments; for buildpacks, their settings. A Dockerfile's are
 	 * visible in the image; never use them for secrets.
@@ -102,9 +108,44 @@ export interface BuildOptions {
  * A secret's value is stored only encrypted (see deployment-core's
  * SecretBox). Stored as JSON, in the order the owner gave them.
  */
-export type StoredEnvEntry =
+export type StoredEnvEntry = (
 	| { name: string; secret: false; value: string }
-	| { name: string; secret: true; sealed: string };
+	| { name: string; secret: true; sealed: string }
+) & {
+	/** Only for this service of a Compose app; without one, for all. */
+	service?: string;
+};
+
+/**
+ * A service of an app built from a Compose file, as the build read it
+ * (see build-engine's ComposeService): what starting it again needs.
+ * Stored as JSON.
+ */
+export interface StoredService {
+	name: string;
+	/** Gets the route and the HTTP health check. */
+	public: boolean;
+	/** Pulled; null if built from the source. */
+	image: string | null;
+	command?: string[];
+	entrypoint?: string[];
+	environment: Record<string, string>;
+	dependsOn: {
+		service: string;
+		condition:
+			| "service_started"
+			| "service_healthy"
+			| "service_completed_successfully";
+	}[];
+	healthcheck?: {
+		test: string[];
+		intervalNs?: number;
+		timeoutNs?: number;
+		startPeriodNs?: number;
+		retries?: number;
+	};
+	memoryBytes: number;
+}
 
 /** A project's preview image, stored in the uploads volume. Stored as JSON. */
 export interface ProjectImage {
@@ -226,6 +267,11 @@ export const builds = pgTable(
 		 * image declares. Routes to the app use it.
 		 */
 		port: integer(),
+		/**
+		 * The services of an app from a Compose file, in start order.
+		 * Null for an app of one container.
+		 */
+		services: jsonb().$type<StoredService[]>(),
 		/** Path of the stored build log. */
 		logPath: text(),
 		errorMessage: text(),

@@ -1,12 +1,15 @@
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import {
 	type BuildProvider,
 	buildImage,
+	chooseBuild,
 	extractZip,
 	fetchGitSource,
 	type GitFetchOptions,
+	loadCompose,
+	pullImage,
 } from "@petri/build-engine";
 import {
 	builds,
@@ -14,6 +17,7 @@ import {
 	type DeploymentSource,
 	type DeploymentStatus,
 	deployments,
+	type StoredService,
 } from "@petri/database";
 import type { SecretBox } from "@petri/deployment-core";
 import {
@@ -28,18 +32,20 @@ import {
 import type { JobHandler } from "@petri/jobs";
 import {
 	containerName,
+	DEFAULT_HEALTH_TIMEOUT_MS,
 	DockerApiError,
 	type DockerRuntime,
 	networkName,
 	nextContainerName,
+	oldContainerName,
 } from "@petri/runtime";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { EdgeRouting, Routable } from "../edge-routing.ts";
 import { routableNow } from "../route-sync.ts";
 import {
+	type AppSettings,
 	appSettings,
-	imageName as buildImageName,
 	checkHealth,
 	choosePort,
 	type HealthSettings,
@@ -48,6 +54,15 @@ import {
 	StepFailure,
 } from "./app-runtime.ts";
 import { withDeploymentLock } from "./deployment-lock.ts";
+import {
+	currentContainers,
+	publicUnit,
+	recoverInterruptedSwitch,
+	startUnits,
+	type Unit,
+	unitLabel,
+	unitsOf,
+} from "./units.ts";
 
 export interface DeploymentRunSettings extends HealthSettings {
 	workspaceDir: string;
@@ -176,11 +191,13 @@ async function runQueued(run: Run) {
 	const { note } = workspace;
 	let current: DeploymentStatus = "queued";
 	const created: Created = {
-		container: false,
+		containers: false,
 		network: false,
-		image: false,
+		images: [],
 		route: false,
 	};
+	let units: Unit[] = [];
+	let app: AppSettings | undefined;
 
 	const advance = async (
 		to: DeploymentStatus,
@@ -211,58 +228,67 @@ async function runQueued(run: Run) {
 			"building",
 			run.job.signal,
 		);
-		await buildFromSource(run, workspace, buildWatch.signal).finally(
-			buildWatch.stop,
-		);
+		const built = await buildFromSource(
+			run,
+			workspace,
+			buildWatch.signal,
+		).finally(buildWatch.stop);
+		units = built.units;
 
 		await advance("deploying", "Starting the app");
-		const { imageId, port } = await loadImage(run, workspace);
-		created.image = true;
+		created.images = units;
+		const { imageId, port } = await loadImages(run, workspace, built);
 		const network = await runtime.ensureNetwork(deploymentId);
 		created.network = true;
-		const app = await appSettings(db, run.settings.secrets, deploymentId);
-		const containerId = await runtime.createContainer({
+		app = await appSettings(db, run.settings.secrets, deploymentId);
+		created.containers = true;
+		await removeOtherContainers(run, units);
+		const ids = await startUnits({
+			runtime,
 			deploymentId,
 			buildId,
-			image: workspace.imageName,
+			units,
 			network,
-			env: app.env,
-			envRevision: app.revision,
+			app,
+			signal: run.job.signal,
+			note,
+			timeoutMs: healthTimeout(run),
 		});
-		created.container = true;
-		await runtime.start(deploymentId);
+		const entry = publicUnit(units);
 
 		await advance(
 			"health_check",
 			`Waiting for the app to answer on port ${port}`,
 			{
 				message: "",
-				updates: { imageId, containerId, runningEnvRevision: app.revision },
+				updates: {
+					imageId,
+					containerId: ids.get(entry.container) ?? null,
+					runningEnvRevision: app.revision,
+				},
 			},
 		);
 		const healthy = await checkHealth(
 			runtime,
 			run.settings,
-			containerName(deploymentId),
+			entry.container,
 			network,
 			port,
 			run.job.signal,
 		);
-		if (!healthy.healthy) {
-			const output = await lastOutput(runtime, deploymentId, app.secrets);
-			if (output) note(`Last output of the app:\n${output}`);
-			throw new StepFailure(healthy.reason);
-		}
+		if (!healthy.healthy) throw new StepFailure(healthy.reason);
 
 		// Routed only now: a broken app is never reachable. Under the
 		// deployment's lock, at the subdomain it has now: the owner may
 		// have moved it meanwhile.
-		await runtime.enableRestarts(deploymentId);
+		for (const unit of units) {
+			await runtime.enableRestarts(deploymentId, unit.container);
+		}
 		const url = await withDeploymentLock(db, deploymentId, async (tx) => {
 			const now = await routableNow(tx, deploymentId);
 			if (!now) throw new DeploymentNotFoundError(deploymentId);
 			created.route = true;
-			const routeId = await edge.publish(now, port);
+			const routeId = await edge.publish(now, port, entry.container);
 			const url = previewUrl(edge.settings.previewBaseUrl, now.subdomain);
 			await changeStatus(tx, deploymentId, "ready", {
 				message: `Ready at ${url}`,
@@ -281,7 +307,10 @@ async function runQueued(run: Run) {
 		await removeOldVersions(run);
 		log.info("deployment ready");
 	} catch (error) {
-		await removeCreated(run, workspace.imageName, created);
+		if (created.containers && app) {
+			await noteOutput(run, units, app.secrets, note);
+		}
+		await removeCreated(run, created);
 
 		const [now] = await db
 			.select({ status: deployments.status })
@@ -316,11 +345,18 @@ async function runQueued(run: Run) {
 
 /**
  * A redeploy of a ready deployment: it stays ready, and the old version
- * keeps answering, while the new one is built and started next to it on
- * its network (`nextContainerName`). Once the new app passes its health
- * check, the route switches to it and the old app is removed; the new
- * one then takes the deployment's container name. A failure removes only
- * the new app.
+ * keeps answering while the new one is built.
+ *
+ * An app of one container is started next to the old one on its network
+ * (`nextContainerName`). Once the new app passes its health check, the
+ * route switches to it and the old app is removed; the new one then
+ * takes the deployment's container name. A failure removes only the new
+ * app.
+ *
+ * Services of a Compose app reach each other by name, which can't point
+ * to two batches at once: the old batch is stopped for the switch (see
+ * `switchWithGap`), so the app doesn't answer for the seconds the new
+ * one takes to start.
  *
  * The steps go to the history without changing the status.
  */
@@ -333,13 +369,14 @@ async function runNextToReady(run: Run) {
 	const { note } = workspace;
 	// Stopping or deleting the deployment cancels the new version.
 	const watch = watchStatus(db, deploymentId, "ready", run.job.signal);
-	const previousPort = await currentPort(run);
+	const previous = await currentBuild(run);
 	let step: DeploymentStatus = "cloning";
-	const created = { image: false, container: false };
+	const created = { images: [] as Unit[], container: false };
 	let routedToNext = false;
 	let oldRemoved = false;
 	/** The deployment as the switch routed it. */
 	let routed: Routable = deployment;
+	let app: AppSettings | undefined;
 
 	const record = async (
 		message: string,
@@ -360,22 +397,43 @@ async function runNextToReady(run: Run) {
 
 		step = "building";
 		await record("New batch: building image", { step });
-		await buildFromSource(run, workspace, watch.signal);
+		const built = await buildFromSource(run, workspace, watch.signal);
 
 		step = "deploying";
+		created.images = built.units;
+		const { imageId, port } = await loadImages(run, workspace, built);
+		app = await appSettings(db, settings.secrets, deploymentId);
+		if (built.services || previous?.services) {
+			watch.stop();
+			await switchWithGap(run, workspace, {
+				built,
+				previous,
+				imageId,
+				port,
+				app,
+				record,
+				onSwitched: () => {
+					oldRemoved = true;
+				},
+			});
+			note("Ready with the new batch");
+			await removeOldVersions(run);
+			log.info("redeployed");
+			return;
+		}
+
 		await record("New batch: starting the app", { step });
-		const { imageId, port } = await loadImage(run, workspace);
-		created.image = true;
+		const [unit] = built.units;
+		if (!unit) throw new Error("an app has a unit");
 		// The network exists while the deployment is ready; if it was
 		// deleted meanwhile, creating the container fails, as it should.
-		const app = await appSettings(db, settings.secrets, deploymentId);
 		await runtime.createContainer({
 			deploymentId,
 			buildId,
 			name: next,
-			image: workspace.imageName,
+			image: unit.image,
 			network,
-			env: app.env,
+			env: app.envFor(null),
 			envRevision: app.revision,
 		});
 		created.container = true;
@@ -429,7 +487,7 @@ async function runNextToReady(run: Run) {
 					source: run.source,
 					imageId,
 					containerId: container?.id ?? null,
-					runningEnvRevision: app.revision,
+					runningEnvRevision: app?.revision ?? null,
 					routeId,
 				})
 				.where(eq(deployments.id, deploymentId));
@@ -442,15 +500,16 @@ async function runNextToReady(run: Run) {
 		await removeOldVersions(run);
 		log.info("redeployed");
 	} catch (error) {
-		if (oldRemoved) {
+		if (oldRemoved || error instanceof RestoreFailed) {
 			// Rare: Docker failed between removing the old app and naming
-			// the new one. Rather than guess what runs, start clean.
-			await switchFailed(run, workspace, error);
+			// the new one, or starting the old batch again. Rather than
+			// guess what runs, start clean.
+			await switchFailed(run, workspace, created.images, error);
 			return;
 		}
-		if (routedToNext && previousPort) {
+		if (routedToNext && previous?.port) {
 			await edge
-				.publish(routed, previousPort)
+				.publish(routed, previous.port)
 				.catch((err) => log.warn({ err }, "restoring the route failed"));
 		}
 		if (created.container) {
@@ -458,9 +517,9 @@ async function runNextToReady(run: Run) {
 				.removeContainerNamed(next)
 				.catch((err) => log.warn({ err }, "removing the new app failed"));
 		}
-		if (created.image) {
+		for (const unit of created.images) {
 			await runtime
-				.removeImage(workspace.imageName)
+				.removeImage(unit.image)
 				.catch((err) => log.warn({ err }, "removing the new image failed"));
 		}
 
@@ -492,6 +551,161 @@ async function runNextToReady(run: Run) {
 	}
 }
 
+/**
+ * Replaces the running batch with the new one, holding the deployment's
+ * lock throughout: the old containers are stopped and kept under another
+ * name (`oldContainerName`), the new ones started under the services'
+ * names. Once the public one answers, the old ones are removed. If it
+ * doesn't, the new ones are removed and the old ones started again; the
+ * error is thrown on.
+ */
+async function switchWithGap(
+	run: Run,
+	workspace: Workspace,
+	options: {
+		built: Built;
+		previous: CurrentBuild | null;
+		imageId: string;
+		port: number;
+		app: AppSettings;
+		record: (message: string, data?: Record<string, unknown>) => Promise<void>;
+		/** The new batch answers; the old one is about to go. */
+		onSwitched: () => void;
+	},
+) {
+	const { db, runtime, edge, settings, deployment, buildId } = run;
+	const { built, previous, imageId, port, app, record } = options;
+	const deploymentId = deployment.id;
+	const network = networkName(deploymentId);
+	const { note } = workspace;
+	const units = built.units;
+	const entry = publicUnit(units);
+
+	await withDeploymentLock(db, deploymentId, async (tx) => {
+		const now = await routableNow(tx, deploymentId);
+		if (now?.status !== "ready") throw new Cancelled();
+		// A switch the worker didn't finish (a retried job).
+		await recoverInterruptedSwitch(runtime, deploymentId);
+		await record(
+			"New batch: replacing the current one; the culture doesn't answer until the new one does",
+			{ step: "deploying" },
+		);
+		const old = await currentContainers(runtime, deploymentId);
+		for (const container of old) {
+			await runtime.stopContainer(container.name);
+			await runtime.renameContainer(
+				container.name,
+				oldContainerName(container.name),
+			);
+		}
+
+		let routeId: string;
+		let containerId: string | null;
+		try {
+			const ids = await startUnits({
+				runtime,
+				deploymentId,
+				buildId,
+				units,
+				network,
+				app,
+				signal: run.job.signal,
+				note,
+				timeoutMs: healthTimeout(run),
+			});
+			await record(`New batch: waiting for the app to answer on port ${port}`, {
+				step: "health_check",
+			});
+			const healthy = await checkHealth(
+				runtime,
+				settings,
+				entry.container,
+				network,
+				port,
+				run.job.signal,
+			);
+			if (!healthy.healthy) throw new StepFailure(healthy.reason);
+			for (const unit of units) {
+				await runtime.enableRestarts(deploymentId, unit.container);
+			}
+			routeId = await edge.publish(now, port, entry.container);
+			containerId = ids.get(entry.container) ?? null;
+		} catch (error) {
+			await noteOutput(run, units, app.secrets, note);
+			for (const unit of units) {
+				await runtime.removeContainerNamed(unit.container);
+			}
+			await restoreOld(run, old, previous, now).catch((restoreError) => {
+				throw new RestoreFailed(restoreError);
+			});
+			throw error;
+		}
+		options.onSwitched();
+		for (const container of old) {
+			await runtime.removeContainerNamed(oldContainerName(container.name));
+		}
+
+		const url = previewUrl(edge.settings.previewBaseUrl, now.subdomain);
+		await tx
+			.update(builds)
+			.set({ status: "succeeded", finishedAt: new Date(), imageId })
+			.where(eq(builds.id, buildId));
+		await tx
+			.update(deployments)
+			.set({
+				source: run.source,
+				imageId,
+				containerId,
+				runningEnvRevision: app.revision,
+				routeId,
+			})
+			.where(eq(deployments.id, deploymentId));
+		await recordBuildEvent(tx, deploymentId, {
+			message: `Ready at ${url} with the new batch`,
+			data: { buildId, url },
+		});
+	});
+}
+
+/** Starts the old batch again, under its own names, and routes to it. */
+async function restoreOld(
+	run: Run,
+	old: { name: string }[],
+	previous: CurrentBuild | null,
+	routable: Routable,
+) {
+	const { runtime, edge, deployment } = run;
+	// Dependencies first, as they were started.
+	const order = previous
+		? unitsOf(deployment.id, previous.id, previous.services).map(
+				(unit) => unit.container,
+			)
+		: [];
+	const rank = (name: string) =>
+		order.includes(name) ? order.indexOf(name) : order.length;
+	const sorted = [...old].sort((a, b) => rank(a.name) - rank(b.name));
+	for (const container of sorted) {
+		await runtime.renameContainer(
+			oldContainerName(container.name),
+			container.name,
+		);
+		await runtime.startContainer(container.name);
+	}
+	if (previous?.port) {
+		const entry = previous.services
+			? publicUnit(unitsOf(deployment.id, previous.id, previous.services))
+			: null;
+		await edge.publish(routable, previous.port, entry?.container);
+	}
+}
+
+/** Starting the old batch again failed: the culture fails. */
+class RestoreFailed extends Error {
+	constructor(cause: unknown) {
+		super("Starting the current batch again failed", { cause });
+	}
+}
+
 /** The deployment changed status while its new version was being built. */
 class Cancelled extends Error {}
 
@@ -499,18 +713,20 @@ class Cancelled extends Error {}
  * The old app is gone and the new one may be half switched: remove both
  * and fail the deployment, so the owner can redeploy from a clean state.
  */
-async function switchFailed(run: Run, workspace: Workspace, error: unknown) {
+async function switchFailed(
+	run: Run,
+	workspace: Workspace,
+	images: Unit[],
+	error: unknown,
+) {
 	const { db, runtime, edge, deployment, log } = run;
 	const deploymentId = deployment.id;
 	log.error({ err: error }, "switching to the new version failed");
 	await edge.unpublish(deploymentId).catch(() => {});
-	for (const name of [
-		containerName(deploymentId),
-		nextContainerName(deploymentId),
-	]) {
-		await runtime.removeContainerNamed(name).catch(() => {});
+	await runtime.removeContainers(deploymentId).catch(() => {});
+	for (const unit of images) {
+		await runtime.removeImage(unit.image).catch(() => {});
 	}
-	await runtime.removeImage(workspace.imageName).catch(() => {});
 	const reason = "Switching to the new batch failed; see the worker logs";
 	workspace.note(`Failed: ${reason}`);
 	await finishBuild(run, { status: "failed", errorMessage: reason });
@@ -528,8 +744,8 @@ async function switchFailed(run: Run, workspace: Workspace, error: unknown) {
 
 interface Workspace {
 	source: string;
-	imageArchive: string;
-	imageName: string;
+	/** Image archives from BuildKit go here. */
+	dir: string;
 	logPath: string;
 	note: (line: string) => void;
 	write: (text: string) => void;
@@ -538,7 +754,7 @@ interface Workspace {
 
 /** A fresh directory for the build and its log, opened for appending. */
 async function openWorkspace(run: Run): Promise<Workspace> {
-	const { settings, buildId, deployment } = run;
+	const { settings, buildId } = run;
 	const workspace = join(settings.workspaceDir, buildId);
 	const source = join(workspace, "source");
 	const logPath = join(settings.logsDir, `${buildId}.log`);
@@ -548,8 +764,7 @@ async function openWorkspace(run: Run): Promise<Workspace> {
 	const buildLog = createWriteStream(logPath, { flags: "a", mode: 0o640 });
 	return {
 		source,
-		imageArchive: join(workspace, "image.tar"),
-		imageName: buildImageName(deployment.id, buildId),
+		dir: workspace,
 		logPath,
 		note: (line) => buildLog.write(`[petri] ${line}\n`),
 		write: (text) => buildLog.write(text),
@@ -559,6 +774,10 @@ async function openWorkspace(run: Run): Promise<Workspace> {
 		},
 	};
 }
+
+/** Where BuildKit writes the unit's image. */
+const archiveOf = (workspace: Workspace, unit: Unit) =>
+	join(workspace.dir, unit.service ? `image-${unit.service}.tar` : "image.tar");
 
 async function markRunning(run: Run, workspace: Workspace) {
 	await run.db
@@ -595,32 +814,114 @@ async function fetchSource(
 	}
 }
 
+/** What a build produced: the images of its units. */
+interface Built {
+	units: Unit[];
+	/** The Compose app's services; null for an app of one container. */
+	services: StoredService[] | null;
+	/** The public service's port, from the Compose file's `x-petri`. */
+	port?: number;
+}
+
+/**
+ * Builds the image, or for a Compose file each service's image (or pulls
+ * it), one after another: each under the build limits.
+ */
 async function buildFromSource(
 	run: Run,
 	workspace: Workspace,
 	signal: AbortSignal,
-) {
+): Promise<Built> {
 	const { db, settings, deployment, source, buildId } = run;
+	const options = deployment.buildOptions;
+	const common = {
+		buildkitHost: settings.buildkitHost,
+		buildctlPath: settings.buildctlPath,
+		signal,
+		...(settings.buildTimeoutMs && { timeoutMs: settings.buildTimeoutMs }),
+		onLog: (line: string) => workspace.write(`${line}\n`),
+	};
 	let provider: BuildProvider | null = null;
 	try {
-		await buildImage({
+		const { context, choice } = await chooseBuild({
 			sourceDir: workspace.source,
 			directory: source.directory,
-			imageName: workspace.imageName,
-			outputFile: workspace.imageArchive,
-			strategy: deployment.buildOptions.strategy,
-			buildArgs: deployment.buildOptions.args,
-			port: deployment.internalPort ?? undefined,
-			buildkitHost: settings.buildkitHost,
-			buildctlPath: settings.buildctlPath,
-			signal,
-			...(settings.buildTimeoutMs && { timeoutMs: settings.buildTimeoutMs }),
-			onStrategy: (choice) => {
-				workspace.note(choice.reason);
-				provider = choice.provider;
-			},
-			onLog: (line) => workspace.write(`${line}\n`),
+			strategy: options.strategy,
+			composeFile: options.compose,
 		});
+		workspace.note(choice.reason);
+		provider = choice.provider;
+
+		if (choice.provider !== "compose" || !choice.composeFile) {
+			const units = unitsOf(deployment.id, buildId, null);
+			const [unit] = units;
+			if (!unit) throw new Error("an app has a unit");
+			await buildImage({
+				...common,
+				sourceDir: workspace.source,
+				directory: source.directory,
+				imageName: unit.image,
+				outputFile: archiveOf(workspace, unit),
+				strategy:
+					choice.provider === "dockerfile" ? "dockerfile" : "buildpacks",
+				buildArgs: options.args,
+				port: deployment.internalPort ?? undefined,
+			});
+			return { units, services: null };
+		}
+
+		const compose = await loadCompose(context, choice.composeFile);
+		for (const line of compose.notes) workspace.note(line);
+		const services: StoredService[] = compose.services.map((service) => ({
+			name: service.name,
+			public: service.public,
+			image: service.image ?? null,
+			...(service.command && { command: service.command }),
+			...(service.entrypoint && { entrypoint: service.entrypoint }),
+			environment: service.environment,
+			dependsOn: service.dependsOn,
+			...(service.healthcheck && { healthcheck: service.healthcheck }),
+			memoryBytes: service.memoryBytes,
+		}));
+		await db.update(builds).set({ services }).where(eq(builds.id, buildId));
+		const units = unitsOf(deployment.id, buildId, services);
+
+		// The Compose file's paths are relative to its directory.
+		const composeDir = posix.join(
+			source.directory ?? "",
+			posix.dirname(choice.composeFile),
+		);
+		for (const service of compose.services) {
+			const unit = units.find((u) => u.service === service.name);
+			if (!unit) throw new Error("a service has a unit");
+			if (service.build) {
+				workspace.note(`Building service ${service.name}`);
+				await buildImage({
+					...common,
+					sourceDir: workspace.source,
+					directory: posix.join(composeDir, service.build.context),
+					dockerfile: service.build.dockerfile,
+					target: service.build.target,
+					imageName: unit.image,
+					outputFile: archiveOf(workspace, unit),
+					// The culture's build arguments apply to every service.
+					buildArgs: { ...service.build.args, ...options.args },
+				});
+			} else if (service.image) {
+				workspace.note(`Pulling ${service.image} for service ${service.name}`);
+				await pullImage({
+					...common,
+					image: service.image,
+					imageName: unit.image,
+					outputFile: archiveOf(workspace, unit),
+				});
+			}
+		}
+		return {
+			units,
+			services,
+			...(compose.port !== undefined && { port: compose.port }),
+		};
 	} finally {
 		// Also for a failed build: it says what failed.
 		if (provider) {
@@ -629,28 +930,40 @@ async function buildFromSource(
 	}
 }
 
-/** Loads the built image into Docker and finds the app's port. */
-async function loadImage(run: Run, workspace: Workspace) {
+/**
+ * Loads the built images into Docker and finds the app's port. Returns
+ * the public unit's image id.
+ */
+async function loadImages(run: Run, workspace: Workspace, built: Built) {
 	const { db, runtime, deployment, buildId } = run;
-	const imageId = await runtime.loadImage(
-		workspace.imageArchive,
-		workspace.imageName,
-	);
-	await rm(workspace.imageArchive, { force: true });
+	let imageId = "";
+	for (const unit of built.units) {
+		const archive = archiveOf(workspace, unit);
+		const id = await runtime.loadImage(archive, unit.image);
+		await rm(archive, { force: true });
+		if (unit.public) imageId = id;
+	}
 	const port = await choosePort(
 		runtime,
-		workspace.imageName,
-		deployment.internalPort,
+		publicUnit(built.units).image,
+		built.port ?? deployment.internalPort,
 		workspace.note,
 	);
 	await db.update(builds).set({ port }).where(eq(builds.id, buildId));
 	return { imageId, port };
 }
 
-/** The port the running version answers on, to route back to it. */
-async function currentPort(run: Run): Promise<number | null> {
+/** The build the deployment runs, to go back to it. */
+interface CurrentBuild {
+	id: string;
+	port: number | null;
+	services: StoredService[] | null;
+}
+
+/** The latest live build: the version that answers now. */
+async function currentBuild(run: Run): Promise<CurrentBuild | null> {
 	const [build] = await run.db
-		.select({ port: builds.port })
+		.select({ id: builds.id, port: builds.port, services: builds.services })
 		.from(builds)
 		.where(
 			and(
@@ -660,7 +973,52 @@ async function currentPort(run: Run): Promise<number | null> {
 		)
 		.orderBy(desc(builds.createdAt), desc(builds.id))
 		.limit(1);
-	return build?.port ?? run.deployment.internalPort;
+	if (!build) return null;
+	return { ...build, port: build.port ?? run.deployment.internalPort };
+}
+
+/** How long a service may take to become healthy (`depends_on`). */
+const healthTimeout = (run: Run) =>
+	run.settings.health?.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+
+/**
+ * Containers of an earlier build that the new one doesn't replace by
+ * name (e.g. a service that is gone, or the one container of an app that
+ * now has several): the deployment isn't running, so they go.
+ */
+async function removeOtherContainers(run: Run, units: Unit[]) {
+	const names = new Set(units.map((unit) => unit.container));
+	for (const container of await run.runtime.containersOf(run.deployment.id)) {
+		if (names.has(container.name)) continue;
+		await run.runtime.removeContainerNamed(container.name);
+	}
+}
+
+/**
+ * The last output of the public unit, and of any service that stopped:
+ * what tells the owner why the app didn't start.
+ */
+async function noteOutput(
+	run: Run,
+	units: Unit[],
+	secrets: readonly string[],
+	note: (line: string) => void,
+) {
+	for (const unit of units) {
+		if (!unit.public) {
+			const state = await run.runtime
+				.inspectContainer(unit.container)
+				.catch(() => null);
+			if (!state || state.running || state.status === "created") continue;
+		}
+		const output = await lastOutput(
+			run.runtime,
+			run.deployment.id,
+			secrets,
+			unit.container,
+		);
+		if (output) note(`Last output of ${unitLabel(unit)}:\n${output}`);
+	}
 }
 
 async function finishBuild(
@@ -688,7 +1046,7 @@ async function removeOldVersions(run: Run) {
 	const { db, runtime, deployment, buildId, log } = run;
 	try {
 		const older = await db
-			.select({ id: builds.id })
+			.select({ id: builds.id, services: builds.services })
 			.from(builds)
 			.where(
 				and(
@@ -698,7 +1056,9 @@ async function removeOldVersions(run: Run) {
 				),
 			);
 		for (const build of older) {
-			await runtime.removeImage(buildImageName(deployment.id, build.id));
+			for (const unit of unitsOf(deployment.id, build.id, build.services)) {
+				await runtime.removeImage(unit.image);
+			}
 		}
 		await removeUnusedUpload(run, run.source, deployment.source);
 	} catch (error) {
@@ -752,20 +1112,21 @@ function watchStatus(
 
 /** What this attempt created, so a failure removes exactly that. */
 interface Created {
-	container: boolean;
+	containers: boolean;
 	network: boolean;
-	image: boolean;
+	/** The units whose images were built. */
+	images: Unit[];
 	route: boolean;
 }
 
-async function removeCreated(run: Run, imageName: string, created: Created) {
+async function removeCreated(run: Run, created: Created) {
 	const { runtime, edge, deployment, log } = run;
 	try {
 		// First: the edge proxy on the network keeps it from being removed.
 		if (created.route) await edge.unpublish(deployment.id);
-		if (created.container) await runtime.removeContainer(deployment.id);
+		if (created.containers) await runtime.removeContainers(deployment.id);
 		if (created.network) await runtime.removeNetwork(deployment.id);
-		if (created.image) await runtime.removeImage(imageName);
+		for (const unit of created.images) await runtime.removeImage(unit.image);
 	} catch (error) {
 		// The reconciliation job (reconcile.ts) removes leftovers.
 		log.warn(

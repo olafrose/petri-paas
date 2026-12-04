@@ -12,18 +12,23 @@ import {
 import { changeStatus } from "@petri/deployment-core";
 import { type JobHandler, jobs } from "@petri/jobs";
 import {
-	containerName,
 	type DockerRuntime,
 	type ManagedResource,
 	networkName,
 	nextContainerName,
+	oldContainerName,
 } from "@petri/runtime";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { EdgeRouting } from "../edge-routing.ts";
-import { imageName } from "./app-runtime.ts";
 import type { DeploymentActionSettings } from "./deployment-actions.ts";
 import { withDeploymentLock } from "./deployment-lock.ts";
+import {
+	recoverInterruptedSwitch,
+	stoppedReason,
+	unitLabel,
+	unitsOf,
+} from "./units.ts";
 
 /*
  * Repairs what went wrong outside a request, by comparing the database
@@ -32,9 +37,10 @@ import { withDeploymentLock } from "./deployment-lock.ts";
  * - A build step that has lasted longer than its job can live: the
  *   worker died during it. The culture fails ("interrupted"); a new batch
  *   next to a ready culture fails, and the ready version stays.
- * - A ready culture whose container is gone, or was found not running at
- *   two runs in a row (it crashed for good, or keeps restarting), fails,
- *   with the app's last output in its history. Two runs, because right
+ * - A ready culture whose container (or one of its services') is gone,
+ *   or was found not running at two runs in a row (it crashed for good,
+ *   or keeps restarting), fails, with the app's last output in its
+ *   history. Two runs, because right
  *   after a host restart Docker may not have started the apps yet.
  * - Containers, networks and images that no culture should have are
  *   removed: leftovers of a cleanup step that failed.
@@ -45,7 +51,7 @@ import { withDeploymentLock } from "./deployment-lock.ts";
  * their own.
  */
 
-/** Longest a build step lasts: as long as its job can live (30 minutes). */
+/** Longest a build step lasts: as long as its job can live. */
 export const STUCK_AFTER_MS =
 	jobs["deployment.run"].queue.expireInSeconds * 1000;
 
@@ -271,9 +277,16 @@ async function interruptBatch(
 				),
 			);
 		if (!row) return false;
+		const [build] = await tx
+			.select({ services: builds.services })
+			.from(builds)
+			.where(eq(builds.id, buildId));
 		const unfinished = await failUnfinishedBuilds(tx, id, "a new batch");
 		await runtime.removeContainerNamed(nextContainerName(id));
-		await runtime.removeImage(imageName(id, buildId));
+		await recoverInterruptedSwitch(runtime, id);
+		for (const unit of unitsOf(id, buildId, build?.services ?? null)) {
+			await runtime.removeImage(unit.image);
+		}
 		await record(tx, id, {
 			message:
 				"New batch interrupted: the worker stopped. The current one keeps answering",
@@ -342,12 +355,34 @@ async function checkApp(
 			memory.down.delete(id);
 			return null;
 		}
-		const app = await runtime.inspect(id);
-		if (app?.status === "running") {
+		if (await recoverInterruptedSwitch(runtime, id)) {
+			await record(tx, id, {
+				message:
+					"The switch to a new batch was interrupted: the current batch runs again",
+				data: { restored: true },
+			});
+		}
+		// The containers of the version that answers: its latest live build.
+		const [build] = await tx
+			.select({ id: builds.id, services: builds.services })
+			.from(builds)
+			.where(and(eq(builds.deploymentId, id), eq(builds.status, "succeeded")))
+			.orderBy(desc(builds.createdAt), desc(builds.id))
+			.limit(1);
+		const units = unitsOf(id, build?.id ?? "", build?.services ?? null);
+		const found = await Promise.all(
+			units.map(async (unit) => ({
+				unit,
+				state: await runtime.inspectContainer(unit.container),
+			})),
+		);
+		const broken = found.find(({ state }) => state?.status !== "running");
+		if (!broken) {
 			memory.down.delete(id);
 			return "running";
 		}
-		if (app && !memory.down.has(id)) {
+		const gone = found.find(({ state }) => !state);
+		if (!gone && !memory.down.has(id)) {
 			memory.down.add(id);
 			return "down";
 		}
@@ -355,16 +390,20 @@ async function checkApp(
 
 		let message: string;
 		let output = "";
-		if (!app) {
-			message = "The app's container is gone. Redeploy to grow it again";
+		if (gone) {
+			message = gone.unit.service
+				? `The container of service ${gone.unit.service} is gone. Redeploy to grow it again`
+				: "The app's container is gone. Redeploy to grow it again";
 		} else {
-			output = await runtime.logs(id, 50).catch(() => "");
+			const { unit, state } = broken;
+			const label = unitLabel(unit);
+			output = await runtime.logs(id, 50, unit.container).catch(() => "");
 			message =
-				app.status === "restarting"
-					? `The app keeps crashing (restarted ${app.restartCount} times)`
-					: app.oomKilled
-						? "The app was stopped for using more memory than allowed"
-						: `The app stopped with exit code ${app.exitCode}`;
+				state?.status === "restarting"
+					? `${label === "the app" ? "The app" : `Service ${unit.service}`} keeps crashing (restarted ${state.restartCount} times)`
+					: state
+						? stoppedReason(label, state)
+						: "";
 			// No more restarts: it stays stopped, with its output.
 			await runtime.stop(id, 2);
 		}
@@ -378,7 +417,7 @@ async function checkApp(
 			expectedFrom: ["ready"],
 			updates: {
 				routeId: null,
-				...(!app && { containerId: null }),
+				...(gone?.unit.public && { containerId: null }),
 			},
 		});
 		return "crashed";
@@ -476,19 +515,24 @@ async function removeLeftovers(deps: Deps, id: string, owned: Owned) {
 					.where(eq(deployments.id, id));
 			}
 		} else {
+			// A new batch, or an old one kept during a switch, without a
+			// build that grows it.
 			const next = nextContainerName(id);
-			if (
-				unfinished.length === 0 &&
-				owned.containers.some((container) => container.name === next)
-			) {
-				await runtime.removeContainerNamed(next);
-				removed.push(next);
+			if (unfinished.length === 0) {
+				for (const container of owned.containers) {
+					if (
+						container.name === next ||
+						container.name.endsWith(oldContainerName(""))
+					) {
+						await runtime.removeContainerNamed(container.name);
+						removed.push(container.name);
+					}
+				}
 			}
 			// Read again: the containers may have changed since the listing.
 			const inUse = new Set<string>();
-			for (const name of [containerName(id), next]) {
-				const container = await runtime.inspectContainer(name);
-				if (container?.buildId) inUse.add(container.buildId);
+			for (const container of await runtime.containersOf(id)) {
+				if (container.buildId) inUse.add(container.buildId);
 			}
 			for (const build of unfinished) inUse.add(build.id);
 			for (const image of owned.images) {

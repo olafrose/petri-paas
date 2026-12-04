@@ -103,6 +103,7 @@ function toDeployment(
 		source: row.source,
 		build: {
 			strategy: row.buildOptions.strategy,
+			compose: row.buildOptions.compose ?? null,
 			port: row.internalPort,
 			args: row.buildOptions.args,
 		},
@@ -133,6 +134,12 @@ function toBuild(row: DeploymentRow, build: BuildRow): BuildSummary {
 		ref: source.type === "git" ? source.ref : null,
 		commit: build.commit,
 		provider: build.provider,
+		services:
+			build.services?.map((service) => ({
+				name: service.name,
+				public: service.public,
+				image: service.image,
+			})) ?? null,
 		createdAt: build.createdAt.toISOString(),
 		startedAt: build.startedAt?.toISOString() ?? null,
 		finishedAt: build.finishedAt?.toISOString() ?? null,
@@ -301,6 +308,7 @@ export async function createDeployment(
 					source: input.source,
 					buildOptions: {
 						strategy: input.build.strategy,
+						...(input.build.compose && { compose: input.build.compose }),
 						args: input.build.args,
 					},
 					internalPort: input.build.port ?? null,

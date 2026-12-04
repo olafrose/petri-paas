@@ -41,9 +41,15 @@ export function ownerMessage(error: unknown): string | null {
 	return null;
 }
 
-/** The image of one build of a deployment. */
-export const imageName = (deploymentId: string, buildId: string) =>
-	`petri/${deploymentId}:${buildId}`;
+/** The image of one build of a deployment, or of one of its services. */
+export const imageName = (
+	deploymentId: string,
+	buildId: string,
+	service?: string | null,
+) =>
+	service
+		? `petri/${deploymentId}/${service}:${buildId}`
+		: `petri/${deploymentId}:${buildId}`;
 
 export interface HealthSettings {
 	/** Set when the worker runs in a container (see WORKER_CONTAINER). */
@@ -148,8 +154,9 @@ async function waitForAddress(
 
 /** What an app is started with: its settings, as they are now. */
 export interface AppSettings {
-	env: Record<string, string>;
-	/** The secret values in `env`, to mask in the app's output. */
+	/** The environment of the app, or of one of its services. */
+	envFor: (service: string | null) => Record<string, string>;
+	/** All secret values, to mask in the app's output. */
 	secrets: string[];
 	/** The settings' revision (`deployments.envRevision`). */
 	revision: number;
@@ -171,7 +178,21 @@ export async function appSettings(
 		.where(eq(deployments.id, deploymentId));
 	if (!row) throw new DeploymentNotFoundError(deploymentId);
 	try {
-		return { ...openEnv(row.env, box), revision: row.revision };
+		// The settings for all services, and those of each service.
+		const shared = openEnv(row.env, box);
+		const secrets = [...shared.secrets];
+		const services = new Map<string, Record<string, string>>();
+		for (const entry of row.env) {
+			if (!entry.service || services.has(entry.service)) continue;
+			const opened = openEnv(row.env, box, entry.service);
+			services.set(entry.service, opened.env);
+			secrets.push(...opened.secrets);
+		}
+		return {
+			envFor: (service) => (service && services.get(service)) || shared.env,
+			secrets: [...new Set(secrets)],
+			revision: row.revision,
+		};
 	} catch (error) {
 		throw new StepFailure(
 			error instanceof UnknownSecretKeyError

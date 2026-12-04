@@ -25,8 +25,9 @@ export const jobs = {
 			// one retry covers a worker that died mid-job.
 			retryLimit: 1,
 			retryDelay: 10,
-			// Longer than the 15-minute build timeout plus the other steps.
-			expireInSeconds: 30 * 60,
+			// Longer than the build timeout for each of an app's at most five
+			// services (15 minutes each), plus the other steps.
+			expireInSeconds: 90 * 60,
 			retentionSeconds: 7 * 24 * 60 * 60,
 			deleteAfterSeconds: 7 * 24 * 60 * 60,
 		},
@@ -132,6 +133,8 @@ export const jobs = {
 			deploymentId: z.uuid(),
 			requestId: z.uuid(),
 			lines: z.int().min(1).max(1000),
+			/** A service of a Compose app; by default its public one. */
+			service: z.string().optional(),
 		}),
 		queue: {
 			retryLimit: 0,

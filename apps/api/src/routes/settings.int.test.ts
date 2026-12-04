@@ -22,6 +22,11 @@ describe("GET /settings", () => {
 				git: { timeoutSeconds: 120, maxBytes: 500 * 1024 * 1024 },
 				build: { timeoutSeconds: 900 },
 				container: { memoryBytes: 512 * 1024 * 1024, cpus: 1, processes: 256 },
+				compose: {
+					maxServices: 5,
+					memoryBytes: 1536 * 1024 * 1024,
+					buildTimeoutSeconds: 900,
+				},
 				healthCheck: { timeoutSeconds: 60 },
 				temporaryTtlHours: { default: 48, max: 720 },
 			},

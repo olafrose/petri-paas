@@ -107,8 +107,8 @@ describe("settings", () => {
 			secrets: ["s3cret-value"],
 		});
 		expect(visibleEnv(stored)).toEqual([
-			{ name: "GREETING", secret: false, value: "hello" },
-			{ name: "API_KEY", secret: true, value: null },
+			{ name: "GREETING", secret: false, value: "hello", service: null },
+			{ name: "API_KEY", secret: true, value: null, service: null },
 		]);
 		expect(envKeyIds(stored)).toEqual([box.currentKeyId]);
 	});
@@ -173,5 +173,61 @@ describe("settings", () => {
 		expect(describeEnvChange(before, after)).toBe(
 			"Settings added NEW; changed EDIT; removed DROP",
 		);
+	});
+
+	test("a service's own settings win over those for all", () => {
+		const stored = sealEnv(
+			[
+				{ name: "MODE", value: "demo", secret: false },
+				{ name: "MODE", value: "api-demo", secret: false, service: "api" },
+				{
+					name: "DB_PASSWORD",
+					value: "s3cret-value",
+					secret: true,
+					service: "db",
+				},
+			],
+			[],
+			box,
+		);
+		expect(openEnv(stored, box, "api")).toEqual({
+			env: { MODE: "api-demo" },
+			secrets: [],
+		});
+		expect(openEnv(stored, box, "db")).toEqual({
+			env: { MODE: "demo", DB_PASSWORD: "s3cret-value" },
+			secrets: ["s3cret-value"],
+		});
+		expect(openEnv(stored, box)).toEqual({
+			env: { MODE: "demo" },
+			secrets: [],
+		});
+		expect(visibleEnv(stored)[2]).toEqual({
+			name: "DB_PASSWORD",
+			secret: true,
+			value: null,
+			service: "db",
+		});
+	});
+
+	test("a secret is kept per service, and named with it", () => {
+		const before = sealEnv(
+			[{ name: "TOKEN", value: "s3cret-value", secret: true, service: "api" }],
+			[],
+			box,
+		);
+		expect(() =>
+			sealEnv([{ name: "TOKEN", secret: true, service: "web" }], before, box),
+		).toThrow("TOKEN (web): a value is required");
+		const after = sealEnv(
+			[
+				{ name: "TOKEN", secret: true, service: "api" },
+				{ name: "TOKEN", value: "other-value", secret: true, service: "web" },
+			],
+			before,
+			box,
+		);
+		expect(after[0]).toBe(before[0]);
+		expect(describeEnvChange(before, after)).toBe("Settings added TOKEN (web)");
 	});
 });
