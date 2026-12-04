@@ -3,13 +3,13 @@
 Installing, configuring and upgrading petri. on its production host.
 `example.com` and the addresses below are placeholders.
 
-  What                    Example                 Where it's set
-  ----------------------- ----------------------- -------------------------------
-  Admin panel             `petri.example.com`     DNS, NPM, `PUBLIC_URL`
-  Previews                `*.app.example.com`     DNS, NPM, `PREVIEW_BASE_URL`
-  petri. host (this VM)   `192.168.0.10`          `WEB_BIND`, `EDGE_BIND`
-  NPM VM                  `192.168.0.5`           `NPM_ADDRESS`, firewall
-  Admin network (SSH)     `192.168.0.0/24`        firewall
+  | What                  | Example               | Where it's set |
+  |-----------------------|-----------------------|-------------------------------|
+  | Admin panel           | `petri.example.com`   |  DNS, NPM, `PUBLIC_URL`       |
+  | Previews              | `*.app.example.com`   |  DNS, NPM, `PREVIEW_BASE_URL` |
+  | petri. host (this VM) | `192.168.0.10`        |  `WEB_BIND`, `EDGE_BIND`      |
+  | NPM VM                | `192.168.0.5`         |  `NPM_ADDRESS`, firewall      |
+  | Admin network (SSH)   | `192.168.0.0/24`      |  firewall                     |
 
 ```text
 Internet ──443──> router ──> NPM VM (TLS, two static proxy hosts)
@@ -28,13 +28,11 @@ internet but nothing on the LAN. Both are enforced by the host firewall
 
 ## 0. Choose the VM
 
-  Resource   Recommendation                       Why
-  ---------- ------------------------------------ ------------------------------------------
-  CPU        4 vCPU, type `x86-64-v3` (or `host`)  Two builds at a time; each app up to 1 core
-  RAM        8 GB (6 GB minimum)                   Each app up to 512 MB; the stack itself
-                                                   needs about 1.5--2 GB, builds more
-  Disk       100 GB, SSD, thin-provisioned         BuildKit cache (up to 20 GB), one image per
-                                                   preview, uploads, logs, database
+  |Resource   |Recommendation                       |Why
+  |---------- |------------------------------------ |------------------------------------------
+  |CPU        |4 vCPU, type `x86-64-v3` (or `host`) | Two builds at a time; each app up to 1 core
+  |RAM        |8 GB (6 GB minimum)                  | Each app up to 512 MB; the stack itself <br>needs about 1.5--2 GB, builds more
+  |Disk       |100 GB, SSD, thin-provisioned        | BuildKit cache (up to 20 GB), one image per<br>preview, uploads, logs, database
 
 8 GB runs about 8--10 previews at once. Apps built with buildpacks
 (no Dockerfile) are large, about 600 MB an image, and the first such
@@ -187,10 +185,10 @@ host's network.
 DNS records, both pointing to the homelab's public IP (or a CNAME to a
 dynamic DNS name):
 
-  Name                  Type
-  --------------------- -------------
-  `petri.example.com`   A / AAAA / CNAME
-  `*.app.example.com`   A / AAAA / CNAME
+ | Name                  |Type|
+ | --------------------- |-------------|
+ | `petri.example.com`   |A / AAAA / CNAME|
+ | `*.app.example.com`   |A / AAAA / CNAME|
 
 In NPM, *SSL Certificates → Add → Let's Encrypt*, with **both** names,
 `petri.example.com` and `*.app.example.com`, and *Use a DNS Challenge*
@@ -202,14 +200,14 @@ certificate for `*.example.com` alone does not cover
 
 Two, created once; petri. never changes them.
 
-  Setting                    `petri.example.com`        `*.app.example.com`
-  -------------------------- -------------------------- --------------------------
-  Scheme, forward host, port `http`, `192.168.0.10`, `3000`  `http`, `192.168.0.10`, `8080`
-  Websockets support         on                         on (apps may use them)
-  Block common exploits      on                         off (it can break apps)
-  SSL certificate            the one from step 6        the same
-  Force SSL, HTTP/2          on                         on
-  HSTS                       optional                   off (see below)
+  |Setting                    |`petri.example.com`            |`*.app.example.com`           |
+  |---------------------------|-------------------------------|------------------------------|
+  |Scheme, forward host, port |`http`, `192.168.0.10`, `3000` |`http`, `192.168.0.10`, `8080`|
+  |Websockets support         |on                             |on (apps may use them)        |
+  |Block common exploits      |on                             |off (it can break apps)       |
+  |SSL certificate            |the one from step 6            |the same                      |
+  |Force SSL, HTTP/2          |on                             |on                            |
+  |HSTS                       |optional                       |off (see below)               |
 
 HSTS on previews would pin every future `*.app.example.com` name to
 HTTPS in visitors' browsers; harmless here, but not needed.
@@ -371,13 +369,13 @@ have secrets, and everything else works as before.
 
 ## Day to day
 
-  Task                          Command
-  ----------------------------- ------------------------------------------
-  Logs of a service             `docker compose logs -f worker`
-  Status                        `docker compose ps`
-  Restart everything            `docker compose restart`
-  Firewall status               `systemctl status petri-firewall`
-  Current firewall rules        `sudo nft list table inet petri`
+  |Task                          |Command                         
+  |----------------------------- |----------------------------------|
+  |Logs of a service             |`docker compose logs -f worker`   |
+  |Status                        |`docker compose ps`               |
+  |Restart everything            |`docker compose restart`          |
+  |Firewall status               |`systemctl status petri-firewall` |
+  |Current firewall rules        |`sudo nft list table inet petri`  |
 
 **Backups** (procedures follow in phase 6): the database holds all
 state; uploads (ZIP archives and preview images) and build logs are in
