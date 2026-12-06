@@ -280,6 +280,25 @@ describe("API keys", () => {
 		}
 	});
 
+	test("are slowed down after too many requests, with a time to wait", async () => {
+		const { key } = await ctx.createKey(["deploy:read"]);
+		const other = await ctx.createKey(["deploy:read"]);
+		for (let i = 0; i < 600; i++) {
+			const response = await ctx.withKey(key, { url: "/api/v1/settings" });
+			expect(response.statusCode).toBe(200);
+		}
+		const refused = await ctx.withKey(key, { url: "/api/v1/settings" });
+		expect(refused.statusCode).toBe(429);
+		expect(refused.json<ErrorResponse>().error.code).toBe("rate_limited");
+		expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0);
+		// Other keys and the owner go on.
+		const ok = await ctx.withKey(other.key, { url: "/api/v1/settings" });
+		expect(ok.statusCode).toBe(200);
+		expect((await ctx.inject({ url: "/api/v1/settings" })).statusCode).toBe(
+			200,
+		);
+	});
+
 	test("creation is validated", async () => {
 		for (const payload of [
 			{ name: "no scopes", scopes: [] },

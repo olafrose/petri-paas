@@ -1253,14 +1253,14 @@ added.
     size limit (overlay2 needs XFS with project quotas for one); images,
     build cache and logs have theirs. Nor has an anonymous volume from
     an image's `VOLUME` that no storage covers (6.3 gives sizes only to
-    the volumes it creates).
+    the volumes it creates). Measure what a misbehaving app can fill,
+    and either limit it or have the worker watch the free space and
+    refuse new builds below a threshold.
 -   Capabilities: since 6.3, containers with storage keep
     `DAC_OVERRIDE`, `FOWNER` and `KILL`. Check whether all apps should
     get `KILL` (without it, tini can't forward a stop signal to a
     process that switched users, so such apps are killed at the
-    timeout). Measure what a misbehaving app can
-    fill, and either limit it or have the worker watch the free space
-    and refuse new builds below a threshold.
+    timeout).
 -   Also: PIDs and open files per container, the number of cultures
     running at once, build concurrency, and how many requests the API
     accepts from one key.
@@ -1269,6 +1269,68 @@ added.
 
 **Done when:** the probe passes on the dev machine and in production,
 and each finding is fixed or recorded with a reason.
+
+**Found and decided** (reviewing it, on the dev machine; Docker 29 with
+the containerd image store):
+
+-   Network: the probe also checks mail, the edge proxy's admin port on
+    an app's network, and that apps have no IPv6 address; the operations
+    guide adds the LAN's DNS resolver to `PROBE_LAN_TARGETS`. Apps could
+    reach mail servers on port 25: the firewall now blocks it for apps
+    and builds (465 and 587, with credentials, stay open). Everything
+    else was blocked already: the LAN, the router, the resolver, the
+    host on all its addresses and published ports, other services' and
+    other cultures' networks; the edge's admin API is a Unix socket, so
+    no port answers. Metadata (169.254.0.0/16) is blocked by the same
+    rule; CI probes a real metadata service. Networks are IPv4 only,
+    and the firewall drops IPv6 to anything not global anyway. Apps
+    resolve LAN-only names through Docker's resolver (the address stays
+    unreachable): recorded in the operations guide, not changed. The
+    worker joins an app's network for health checks; it listens on no
+    port.
+-   Writable layers: Docker here accepts `--storage-opt size` and
+    ignores it, and an app wrote 300 MB in a tenth of a second. The
+    worker measures the running apps' writable layers every 30 seconds
+    (`SizeRw`, through the containers API) and stops one past 1 GB; a
+    ready culture fails with the reason. A fast writer can still fill a
+    few GB in between: hence also the next point.
+-   Free space: builds are refused while Docker's disk or the
+    workspaces' has less than 5 GB free (`MIN_FREE_DISK_GB`). The
+    worker's root, even in its container, reports Docker's disk.
+-   Anonymous volumes (an image's `VOLUME` without storage) stay
+    unlimited: on a host with XFS they are on the volumes' disk, which
+    the free-space check sees, but nothing stops an app filling them.
+    Proposed as a new task: give them sizes as 6.3 does storage (Docker
+    accepts driver options for anonymous volumes in `Mounts`), without
+    storage's capabilities or its keeping through a redeploy.
+-   Capabilities: every app keeps `KILL` (tried: without it, tini fails
+    to forward `SIGTERM` to PostgreSQL and the container dies at once,
+    exit 1; with it, the database shuts down cleanly). It reaches only
+    the container's processes. Storage keeps `DAC_OVERRIDE` and `FOWNER`.
+-   Memory: BuildKit had no limit at all, so one build step could take
+    the host's memory. It gets 3 GB, two cores and 4096 processes for all
+    builds together (`BUILDKIT_MEMORY`, `BUILDKIT_CPUS`); tried: a step
+    allocating 3.5 GB is killed, the daemon runs on. Apps get
+    `OomScoreAdj` 500, so if their limits together exceed the host's
+    memory, the kernel ends an app before petri.'s database or worker.
+-   Cultures running at once: no limit, recorded. Each has its own
+    limits; the VM's size (8 GB: 8 to 10 previews) and the OOM order
+    above bound the damage. A budget for all running cultures is for
+    when several people use one installation.
+-   Processes and files: 256 processes per container (Docker enforces
+    it); open files 1024, raisable by the app to 524,288 (Docker's
+    default). Kernel memory for open files counts against the
+    container's memory limit, so they are bounded: not changed.
+-   Builds: two at a time (the worker's jobs), each within 15 minutes,
+    now inside BuildKit's limits; its cache stays at 20 GB.
+-   API: a key had no request limit, though the guide promised 429s. Now
+    600 requests a minute and 60 changes an hour per key (in memory, per
+    API process), answered with `Retry-After`. Sign-in has its own
+    limits (Better Auth); the owner's session has none.
+
+After an update, the firewall must be installed again on each host
+(`sudo scripts/install-firewall.sh`) for the mail rule; then the probe
+passes.
 
 ### 6.5 Builds on a separate VM
 

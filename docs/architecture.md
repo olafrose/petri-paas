@@ -667,16 +667,19 @@ order of `depends_on`; one that another waits for with
 the worker waits for. Stop, start, restart, delete, expiry, recovery
 and runtime logs act on all of a deployment's containers.
 
-A container with storage keeps three capabilities more:
-`DAC_OVERRIDE` and `FOWNER`, because images like PostgreSQL's set up
-their data directory as root before switching users, which fails on a
-directory that already belongs to that user (the second start on kept
-data); and `KILL`, so the init process can pass a stop signal to a
-process that switched users (without it, `tini` gives up and the
-database is killed rather than shut down). All three are Docker
+Every container keeps `CHOWN`, `SETUID`, `SETGID`, `NET_BIND_SERVICE`
+and `KILL`, and nothing else. `KILL` lets the init process pass a stop
+signal to a process that switched users (without it, `tini` gives up
+and the app, e.g. a database, is killed rather than shut down). A
+container with storage keeps two more: `DAC_OVERRIDE` and `FOWNER`,
+because images like PostgreSQL's set up their data directory as root
+before switching users, which fails on a directory that already
+belongs to that user (the second start on kept data). All are Docker
 defaults and act only inside the container. `DAC_READ_SEARCH`, which
 would also do, is not granted: it opens `open_by_handle_at`, the
-classic way out of a container onto the host's filesystem.
+classic way out of a container onto the host's filesystem. Apps are
+the first the kernel ends when the host runs out of memory
+(`OomScoreAdj` 500), before petri.'s own services.
 
 The runtime manager is responsible for:
 
@@ -993,7 +996,8 @@ API keys should support scopes such as:
 -   `deploy:delete`
 
 Keys must be revocable. The API should also support sensible rate limits
-and request validation.
+and request validation. Each key may make 600 requests a minute, 60 of
+them changes an hour (429 with `Retry-After` beyond).
 
 Assistants don't need the owner to hand them a key: they can ask for
 one. `POST /api/v1/access-requests` (public) answers with a short code,
@@ -1151,7 +1155,10 @@ Application containers must:
 -   Never run in privileged mode.
 -   Never mount the Docker socket.
 -   Never publish host ports.
--   Run with resource limits.
+-   Run with resource limits: memory, CPU and processes enforced by
+    the kernel; what a container writes to its own files, measured by
+    the worker (Docker can't limit it without XFS quotas), which stops
+    an app past 1 GB.
 -   Use restricted Linux capabilities.
 -   Avoid root execution where possible.
 -   Be isolated from control-plane services.
@@ -1180,7 +1187,9 @@ Particular care is needed around:
 Because NPM and other homelab services sit on the LAN, outbound traffic
 from application containers must be filtered on the petri. host. By
 default, containers may reach the public internet but not private
-address ranges. The same restriction applies to build steps.
+address ranges, nor mail servers on port 25 (a common abuse that would
+put the homelab's address on blocklists). The same restriction applies
+to build steps.
 
 Git source URLs must be validated to reduce SSRF risks. Repository
 protocols and reachable destinations should be restricted.

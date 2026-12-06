@@ -8,6 +8,9 @@
 #   - private and special-purpose addresses: the LAN, the NPM VM, the
 #     router, other homelab services, cloud metadata (169.254.169.254)
 #   - the host itself, on any of its addresses
+#   - mail servers (TCP port 25): a common target of abuse, which would
+#     land the homelab's address on blocklists. Apps send mail through a
+#     provider on 465 or 587, with credentials.
 # Replies to connections made from outside (the edge proxy or the worker
 # talking to an app) are not affected, nor is traffic within one app
 # network. Docker already keeps app networks apart from each other.
@@ -59,6 +62,7 @@ table inet petri {
 		ip daddr @blocked_ipv4 counter drop
 		ip6 daddr != 2000::/3 counter drop
 		ip6 daddr @blocked_ipv6 counter drop
+		tcp dport 25 counter drop
 	}
 
 	chain forward {

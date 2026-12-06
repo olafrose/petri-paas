@@ -31,7 +31,7 @@ internet but nothing on the LAN. Both are enforced by the host firewall
   |Resource   |Recommendation                       |Why
   |---------- |------------------------------------ |------------------------------------------
   |CPU        |4 vCPU, type `x86-64-v3` (or `host`) | Two builds at a time; each app up to 1 core
-  |RAM        |8 GB (6 GB minimum)                  | Each app up to 512 MB; the stack itself <br>needs about 1.5--2 GB, builds more
+  |RAM        |8 GB (6 GB minimum)                  | Each app up to 512 MB; the stack itself <br>needs about 1.5--2 GB, builds up to 3 GB<br>(`BUILDKIT_MEMORY`)
   |Disk       |100 GB, SSD, thin-provisioned        | BuildKit cache (up to 20 GB), one image per<br>preview, uploads, logs, database
 
 8 GB runs about 8--10 previews at once. Apps built with buildpacks
@@ -215,14 +215,20 @@ one; that also signs out all sessions.
 ## 5. Check the firewall
 
 ```bash
-PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81" \
+PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81,192.168.0.2 53" \
 scripts/probe-egress.sh
 ```
 
 `PROBE_LAN_TARGETS` lists machines that must stay unreachable from apps,
-and that are listening (here: the router's web UI and NPM's admin UI).
-Every check must pass. Run it again after changing the firewall or the
-host's network.
+and that are listening (here: the router's web UI, NPM's admin UI and
+the LAN's DNS resolver). Every check must pass. Run it again after
+changing the firewall or the host's network, and after an update that
+changes `infrastructure/firewall` (then first
+`sudo scripts/install-firewall.sh`).
+
+Apps still resolve names through Docker, which asks the host's
+resolver: a name that only the LAN knows resolves for them too (its
+address stays unreachable). Give LAN-only names nothing secret.
 
 ## 6. DNS and certificate
 

@@ -24,6 +24,7 @@ import {
 	createBody,
 	DockerRuntime,
 	KEPT_CAPABILITIES,
+	OOM_SCORE_ADJ,
 	STORAGE_CAPABILITIES,
 } from "./docker-runtime.ts";
 
@@ -170,6 +171,7 @@ describe("containers", { timeout: 60_000 }, () => {
 			Privileged: false,
 			PublishAllPorts: false,
 			Init: true,
+			OomScoreAdj: OOM_SCORE_ADJ,
 			NetworkMode: network,
 		});
 		expect([...(body.HostConfig.CapAdd as string[])].sort()).toEqual(

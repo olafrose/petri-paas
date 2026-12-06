@@ -28,6 +28,10 @@ export const settings = z
 				memoryBytes: bytes,
 				cpus: z.number().positive(),
 				processes: z.number().int().positive(),
+				writableBytes: bytes.meta({
+					description:
+						"What a running app may write to its container's own files (not storage); over it, the app is stopped",
+				}),
 			}),
 			compose: z
 				.object({

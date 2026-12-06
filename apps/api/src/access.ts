@@ -6,6 +6,7 @@ import { hashApiKey, looksLikeApiKey } from "./api-key-tokens.ts";
 import type { Auth } from "./auth/auth.ts";
 import { toWebHeaders } from "./auth/bridge.ts";
 import { ApiError } from "./errors.ts";
+import { KeyRateLimit, type RateLimits } from "./rate-limit.ts";
 
 /**
  * Who may call a route:
@@ -52,8 +53,19 @@ const PUBLIC_PREFIXES = ["/api/v1/docs"];
  */
 export function registerAccessControl(
 	app: FastifyInstance,
-	{ db, auth, publicUrl }: { db: Database; auth: Auth; publicUrl: string },
+	{
+		db,
+		auth,
+		publicUrl,
+		rateLimits,
+	}: {
+		db: Database;
+		auth: Auth;
+		publicUrl: string;
+		rateLimits?: RateLimits | undefined;
+	},
 ) {
+	const limiter = new KeyRateLimit(rateLimits);
 	const publicOrigin = new URL(publicUrl).origin;
 	// Coding assistants without a key learn where to read how to get one.
 	const guideUrl = new URL("/api/v1/guide", publicUrl).toString();
@@ -84,7 +96,7 @@ export function registerAccessControl(
 		}
 	});
 
-	app.addHook("onRequest", async (request) => {
+	app.addHook("onRequest", async (request, reply) => {
 		// Unmatched routes (404) have no config.
 		const access = request.routeOptions.config.access ?? "public";
 		if (access === "public") return;
@@ -110,6 +122,18 @@ export function registerAccessControl(
 				);
 			}
 			return;
+		}
+		const wait = limiter.take(
+			principal.apiKeyId,
+			!SAFE_METHODS.has(request.method),
+		);
+		if (wait !== null) {
+			reply.header("retry-after", String(wait));
+			throw new ApiError(
+				429,
+				"rate_limited",
+				`Too many requests with this API key; try again in ${wait} seconds`,
+			);
 		}
 		if (access === "owner") {
 			throw new ApiError(

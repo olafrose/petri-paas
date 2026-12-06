@@ -31,6 +31,11 @@ services:
       - seccomp=unconfined
       - apparmor=unconfined
       - systempaths=unconfined
+    # As in docker-compose.yml.
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2
+    pids_limit: 4096
     # Its own network, so the host firewall can tell build traffic apart.
     networks: [build]
     ports:

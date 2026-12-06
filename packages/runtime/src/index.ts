@@ -21,6 +21,7 @@ export {
 	type ManagedResource,
 	networkName,
 	nextContainerName,
+	OOM_SCORE_ADJ,
 	oldContainerName,
 	type ResourceLimits,
 	STORAGE_CAPABILITIES,
@@ -28,6 +29,7 @@ export {
 	serviceContainerName,
 	type VolumeKind,
 	volumeName,
+	WRITABLE_LIMIT_BYTES,
 } from "./docker-runtime.ts";
 export {
 	DEFAULT_HEALTH_TIMEOUT_MS,

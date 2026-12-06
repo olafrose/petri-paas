@@ -7,12 +7,15 @@ import { DockerRuntime } from "@petri/runtime";
 import { pino } from "pino";
 import { workerConfigSchema } from "./config.ts";
 import { EdgeRouting } from "./edge-routing.ts";
+import { stopOverWritableLimit } from "./handlers/disk.ts";
 import { registerHandlers } from "./handlers/index.ts";
 import { syncRoutes } from "./route-sync.ts";
 import { missingSecretKeys } from "./secret-keys.ts";
 
 /** How often routes are checked against the database. */
 const ROUTE_SYNC_MS = 30_000;
+/** How often the apps' writable layers are measured. */
+const DISK_WATCH_MS = 30_000;
 
 // The API applies database migrations on startup; the worker relies on it.
 const config = loadConfigOrExit(workerConfigSchema);
@@ -63,6 +66,25 @@ async function sync() {
 await sync();
 const syncTimer = setInterval(sync, ROUTE_SYNC_MS);
 
+// Docker can't limit what an app writes to its container's own files:
+// one that wrote too much is stopped. A run that is still busy is not
+// overlapped.
+let watching = false;
+async function watchDisk() {
+	if (watching) return;
+	watching = true;
+	try {
+		const stopped = await stopOverWritableLimit({ db, runtime, edge, log });
+		if (stopped.length > 0)
+			log.warn({ stopped }, "stopped apps over their disk limit");
+	} catch (error) {
+		log.error({ err: error }, "disk watch failed");
+	} finally {
+		watching = false;
+	}
+}
+const diskTimer = setInterval(watchDisk, DISK_WATCH_MS);
+
 const queue = await JobQueue.start({
 	connectionString: config.DATABASE_URL,
 	onError: (error) => log.error({ err: error }, "job queue error"),
@@ -80,6 +102,11 @@ await registerHandlers(queue, {
 		buildctlPath: config.BUILDCTL_PATH,
 		workerContainer: config.WORKER_CONTAINER,
 		secrets,
+		// The worker's root is on Docker's disk, even in a container.
+		freeSpace: {
+			paths: ["/", config.WORKSPACE_DIR],
+			minBytes: config.MIN_FREE_DISK_GB * 1024 ** 3,
+		},
 	},
 });
 // Every five minutes, once across all workers.
@@ -93,6 +120,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 	process.once(signal, async () => {
 		log.info({ signal }, "shutting down; waiting for running jobs");
 		clearInterval(syncTimer);
+		clearInterval(diskTimer);
 		// Jobs still running after the timeout are retried by the next worker.
 		await queue.stop({ graceful: true, timeoutMs: 30_000 });
 		await db.$client.end();

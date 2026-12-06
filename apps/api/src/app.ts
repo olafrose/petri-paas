@@ -14,6 +14,7 @@ import {
 import { registerAccessControl } from "./access.ts";
 import type { Auth } from "./auth/auth.ts";
 import { registerErrorHandling } from "./errors.ts";
+import type { RateLimits } from "./rate-limit.ts";
 import { accessRequestRoutes } from "./routes/access-requests.ts";
 import { apiKeyRoutes } from "./routes/api-keys.ts";
 import { authRoutes } from "./routes/auth.ts";
@@ -52,6 +53,8 @@ export interface AppOptions {
 	accessPollIntervalSeconds?: number;
 	/** Reverse proxies whose X-Forwarded-For is trusted. */
 	trustProxy?: string[];
+	/** Requests per API key (default DEFAULT_RATE_LIMITS). */
+	rateLimits?: RateLimits;
 	logger?: FastifyServerOptions["logger"];
 }
 
@@ -70,6 +73,7 @@ export async function buildApp({
 	commit,
 	accessPollIntervalSeconds,
 	trustProxy = [],
+	rateLimits,
 	logger = false,
 }: AppOptions) {
 	const app = Fastify({
@@ -82,7 +86,7 @@ export async function buildApp({
 	app.setValidatorCompiler(validatorCompiler);
 	app.setSerializerCompiler(serializerCompiler);
 	registerErrorHandling(app);
-	registerAccessControl(app, { db, auth, publicUrl });
+	registerAccessControl(app, { db, auth, publicUrl, rateLimits });
 
 	await app.register(swagger, {
 		openapi: {
