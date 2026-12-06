@@ -140,6 +140,12 @@ services:
       - seccomp=unconfined
       - apparmor=unconfined
       - systempaths=unconfined
+    # Everything the builds (two at a time) may use together, so a build
+    # step can't take the memory the stack and the apps run in.
+    mem_limit: ${BUILDKIT_MEMORY:-3g}
+    memswap_limit: ${BUILDKIT_MEMORY:-3g}
+    cpus: ${BUILDKIT_CPUS:-2}
+    pids_limit: 4096
     volumes:
       - ./infrastructure/buildkit/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
       - buildkit-state:/home/user/.local/share/buildkit

@@ -31,7 +31,7 @@ internet but nothing on the LAN. Both are enforced by the host firewall
   |Resource   |Recommendation                       |Why
   |---------- |------------------------------------ |------------------------------------------
   |CPU        |4 vCPU, type `x86-64-v3` (or `host`) | Two builds at a time; each app up to 1 core
-  |RAM        |8 GB (6 GB minimum)                  | Each app up to 512 MB; the stack itself <br>needs about 1.5--2 GB, builds more
+  |RAM        |8 GB (6 GB minimum)                  | Each app up to 512 MB; the stack itself <br>needs about 1.5--2 GB, builds up to 3 GB<br>(`BUILDKIT_MEMORY`)
   |Disk       |100 GB, SSD, thin-provisioned        | BuildKit cache (up to 20 GB), one image per<br>preview, uploads, logs, database
 
 8 GB runs about 8--10 previews at once. Apps built with buildpacks
