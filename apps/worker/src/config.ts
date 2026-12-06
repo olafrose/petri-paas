@@ -36,6 +36,11 @@ export const workerConfigSchema = commonSchema
 		LOGS_DIR: z.string().default(dataDir("logs")),
 		BUILDKIT_HOST: z.string().default("tcp://127.0.0.1:1234"),
 		BUILDCTL_PATH: z.string().default(defaultBuildctl),
+		/**
+		 * Builds are refused while Docker's disk or the workspaces' has
+		 * less free space than this (GB).
+		 */
+		MIN_FREE_DISK_GB: z.coerce.number().min(0).default(5),
 		/** Docker, through the socket proxy. */
 		DOCKER_HOST: z.string().default("tcp://127.0.0.1:2375"),
 		/**

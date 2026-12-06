@@ -46,6 +46,7 @@ import {
 	type DeploymentRunSettings,
 	deploymentRunHandler,
 } from "./deployment-run.ts";
+import { stopOverWritableLimit } from "./disk.ts";
 import {
 	newMemory,
 	type ReconcileResult,
@@ -182,8 +183,8 @@ async function queued(dockerfile = WEB) {
 }
 
 /** A ready deployment, answering at its preview address. */
-async function grown() {
-	const app = await queued();
+async function grown(dockerfile = WEB) {
+	const app = await queued(dockerfile);
 	await deploymentRunHandler(deps())({
 		id: randomUUID(),
 		data: { deploymentId: app.deploymentId, buildId: app.buildId },
@@ -498,5 +499,46 @@ describe("reconciliation", { timeout: 180_000 }, () => {
 		const result = await reconcile(deps(), newMemory());
 		expect(result.interrupted).toEqual([]);
 		expect((await rowOf(app.deploymentId))?.status).toBe("building");
+	});
+});
+
+describe("the disk watch", { timeout: 180_000 }, () => {
+	test("an app that writes past its limit is stopped and fails", async () => {
+		const app = await grown(
+			WEB.replace(
+				"echo app starting;",
+				"dd if=/dev/zero of=/fill bs=1M count=24; echo app starting;",
+			),
+		);
+		const limit = 16 * 1024 * 1024;
+
+		const stopped = await stopOverWritableLimit(deps(), limit);
+		expect(stopped).toContain(app.id);
+		expect(await rowOf(app.id)).toMatchObject({
+			status: "failed",
+			routeId: null,
+		});
+		const [last] = (await history(app.id)).slice(-1);
+		expect(last).toMatchObject({
+			type: "status",
+			message: expect.stringMatching(
+				/^The app wrote \d+ MB to its container's own files, more than the 16 MB allowed/,
+			),
+			data: { diskLimit: true, limit },
+		});
+		expect((await runtime.inspect(app.id))?.running).toBe(false);
+		expect((await viaEdge(app.subdomain)).status).toBe(404);
+		// Its writable layer is no longer counted: the app is stopped.
+		expect(await stopOverWritableLimit(deps(), limit)).not.toContain(app.id);
+
+		await expectAgreement([app.id]);
+	});
+
+	test("an app within its limit keeps running", async () => {
+		const app = await grown();
+		expect(await stopOverWritableLimit(deps(), 16 * 1024 * 1024)).not.toContain(
+			app.id,
+		);
+		expect((await rowOf(app.id))?.status).toBe("ready");
 	});
 });

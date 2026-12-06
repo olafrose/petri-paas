@@ -29,6 +29,7 @@ export {
 	serviceContainerName,
 	type VolumeKind,
 	volumeName,
+	WRITABLE_LIMIT_BYTES,
 } from "./docker-runtime.ts";
 export {
 	DEFAULT_HEALTH_TIMEOUT_MS,

@@ -575,7 +575,7 @@ async function removeLeftovers(deps: Deps, id: string, owned: Owned) {
 }
 
 /** A history entry for a repair that doesn't change the status. */
-async function record(
+export async function record(
 	tx: Transaction,
 	id: string,
 	entry: { message: string; data: Record<string, unknown> },

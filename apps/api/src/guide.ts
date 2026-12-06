@@ -439,7 +439,12 @@ and every build does.
 - Secrets (API keys for a demo's services) go into \`env\` with
   \`"secret": true\`: never into the source, a Dockerfile, build
   arguments or a commit. The app must not show them on its pages.
-- Apps can reach the public internet, not the owner's network.
+- Apps can reach the public internet, not the owner's network. They
+  can't send mail directly (port 25); use a mail service on port 465 or
+  587 with credentials in \`env\`.
+- An app may write up to 1 GB to its container's own files (caches,
+  temporary files); past that, it is stopped and the culture fails. Data
+  belongs in storage (Compose apps, see above).
 - Delete or stop only cultures you created in this session, unless your
   user asks otherwise.
 - The gallery and an experiment's featured culture are the owner's

@@ -7,7 +7,11 @@ import {
 } from "@petri/build-engine";
 import { type Settings, settings, TTL_HOURS } from "@petri/contracts";
 // Only the worker's defaults: the API has no Docker access.
-import { DEFAULT_HEALTH_TIMEOUT_MS, DEFAULT_LIMITS } from "@petri/runtime";
+import {
+	DEFAULT_HEALTH_TIMEOUT_MS,
+	DEFAULT_LIMITS,
+	WRITABLE_LIMIT_BYTES,
+} from "@petri/runtime";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { DEFAULT_MAX_UPLOAD_BYTES } from "./uploads.ts";
 
@@ -40,6 +44,7 @@ export const settingsRoutes: FastifyPluginAsyncZod<{
 				memoryBytes: DEFAULT_LIMITS.memoryBytes,
 				cpus: DEFAULT_LIMITS.cpus,
 				processes: DEFAULT_LIMITS.pids,
+				writableBytes: WRITABLE_LIMIT_BYTES,
 			},
 			compose: {
 				maxServices: COMPOSE_LIMITS.services,

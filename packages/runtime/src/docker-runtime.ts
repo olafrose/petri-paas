@@ -29,6 +29,13 @@ export const DEFAULT_LIMITS: ResourceLimits = {
 };
 
 /**
+ * What a running container may write to its own files (its writable
+ * layer, outside storage). Docker can't enforce it without XFS quotas
+ * for its storage, so the worker measures and stops the app.
+ */
+export const WRITABLE_LIMIT_BYTES = 1024 ** 3;
+
+/**
  * Capabilities an app keeps. Everything else, including Docker's defaults
  * like NET_RAW, MKNOD and SYS_CHROOT, is dropped. The first four are what
  * common images (e.g. nginx) need to switch to an unprivileged user and
@@ -737,6 +744,40 @@ export class DockerRuntime {
 					deploymentId,
 					buildId: container.Labels?.[LABELS.build] ?? null,
 					service: container.Labels?.[LABELS.service] ?? null,
+				},
+			];
+		});
+	}
+
+	/**
+	 * Running containers and how much each wrote to its own filesystem
+	 * (its writable layer, without volumes). Docker walks the layers to
+	 * count, so this takes a moment with many files.
+	 */
+	async writableSizes(): Promise<(ManagedResource & { bytes: number })[]> {
+		const { body } = await this.#docker.call<
+			{
+				Names: string[];
+				Labels: Record<string, string> | null;
+				SizeRw?: number;
+			}[]
+		>("GET", "/containers/json", {
+			query: {
+				size: true,
+				filters: { label: [`${LABELS.managed}=true`] },
+			},
+		});
+		return body.flatMap((container) => {
+			const deploymentId = container.Labels?.[LABELS.deployment];
+			const name = container.Names[0]?.replace(/^\//, "");
+			if (!deploymentId || !name) return [];
+			return [
+				{
+					name,
+					deploymentId,
+					buildId: container.Labels?.[LABELS.build] ?? null,
+					service: container.Labels?.[LABELS.service] ?? null,
+					bytes: container.SizeRw ?? 0,
 				},
 			];
 		});

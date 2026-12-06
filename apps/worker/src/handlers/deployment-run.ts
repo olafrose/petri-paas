@@ -56,6 +56,7 @@ import {
 	StepFailure,
 } from "./app-runtime.ts";
 import { withDeploymentLock } from "./deployment-lock.ts";
+import { ensureFreeSpace } from "./disk.ts";
 import {
 	currentContainers,
 	publicUnit,
@@ -75,6 +76,11 @@ export interface DeploymentRunSettings extends HealthSettings {
 	buildTimeoutMs?: number;
 	/** Decrypts the apps' secret settings. */
 	secrets: SecretBox;
+	/**
+	 * Builds are refused while one of these paths' disks has less than
+	 * `minBytes` free (see ensureFreeSpace). Unset: not checked.
+	 */
+	freeSpace?: { paths: string[]; minBytes: number };
 	/** For tests: options passed through to the Git fetch. */
 	git?: Partial<GitFetchOptions>;
 }
@@ -813,6 +819,12 @@ async function fetchSource(
 	signal: AbortSignal,
 ) {
 	const { db, source, settings, buildId } = run;
+	if (settings.freeSpace) {
+		await ensureFreeSpace(
+			settings.freeSpace.paths,
+			settings.freeSpace.minBytes,
+		);
+	}
 	if (source.type === "git") {
 		const { commit } = await fetchGitSource({
 			repository: source.repository,
