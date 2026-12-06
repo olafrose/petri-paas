@@ -332,7 +332,7 @@ scripts/update.sh               # update to the latest main
 
 It shows the incoming changes and what needs attention: settings new
 in `.env.example` that your `.env` lacks, database migrations, firewall
-changes, and changed [version notes](#version-notes). Then, after you
+changes, and the [steps by hand](#steps-by-hand) that are new. Then, after you
 confirm:
 
 1. pulls the new images (if that fails, nothing changed: CI may not
@@ -411,17 +411,13 @@ docker compose up -d --wait
 so a stray `docker compose pull` changes nothing. `PETRI_TAG=main`
 instead follows `main` on every pull, independently of the checkout.
 
-### Version notes
+### Steps by hand
 
-**6.3** Apps from a Compose file can have storage. The Docker socket
-proxy now allows the volumes API (`docker compose up -d` applies that).
-For storage on disk with its size enforced, give Docker's volumes an XFS
-filesystem first (step 1, *Storage for cultures*); until then, storage
-is in memory.
-
-**6.1** Apps can have settings and secrets. Add `SECRETS_KEY` to `.env`
-(`openssl rand -base64 32`) before upgrading; without it, apps can't
-have secrets, and everything else works as before.
+What an update needs done by hand is in
+[`docs/update-steps.md`](update-steps.md), one entry per change, newest
+first. `scripts/update.sh` shows the entries that are new since the
+running version, before it asks and again when it's done; updating by
+hand, read the entries newer than your version there.
 
 ## Day to day
 
