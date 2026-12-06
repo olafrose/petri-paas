@@ -21,6 +21,7 @@ export {
 	type ManagedResource,
 	networkName,
 	nextContainerName,
+	OOM_SCORE_ADJ,
 	oldContainerName,
 	type ResourceLimits,
 	STORAGE_CAPABILITIES,

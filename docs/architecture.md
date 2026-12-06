@@ -667,16 +667,19 @@ order of `depends_on`; one that another waits for with
 the worker waits for. Stop, start, restart, delete, expiry, recovery
 and runtime logs act on all of a deployment's containers.
 
-A container with storage keeps three capabilities more:
-`DAC_OVERRIDE` and `FOWNER`, because images like PostgreSQL's set up
-their data directory as root before switching users, which fails on a
-directory that already belongs to that user (the second start on kept
-data); and `KILL`, so the init process can pass a stop signal to a
-process that switched users (without it, `tini` gives up and the
-database is killed rather than shut down). All three are Docker
+Every container keeps `CHOWN`, `SETUID`, `SETGID`, `NET_BIND_SERVICE`
+and `KILL`, and nothing else. `KILL` lets the init process pass a stop
+signal to a process that switched users (without it, `tini` gives up
+and the app, e.g. a database, is killed rather than shut down). A
+container with storage keeps two more: `DAC_OVERRIDE` and `FOWNER`,
+because images like PostgreSQL's set up their data directory as root
+before switching users, which fails on a directory that already
+belongs to that user (the second start on kept data). All are Docker
 defaults and act only inside the container. `DAC_READ_SEARCH`, which
 would also do, is not granted: it opens `open_by_handle_at`, the
-classic way out of a container onto the host's filesystem.
+classic way out of a container onto the host's filesystem. Apps are
+the first the kernel ends when the host runs out of memory
+(`OomScoreAdj` 500), before petri.'s own services.
 
 The runtime manager is responsible for:
 

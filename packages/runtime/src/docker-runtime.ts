@@ -30,27 +30,37 @@ export const DEFAULT_LIMITS: ResourceLimits = {
 
 /**
  * Capabilities an app keeps. Everything else, including Docker's defaults
- * like NET_RAW, MKNOD and SYS_CHROOT, is dropped. These four are what
+ * like NET_RAW, MKNOD and SYS_CHROOT, is dropped. The first four are what
  * common images (e.g. nginx) need to switch to an unprivileged user and
- * listen on port 80.
+ * listen on port 80; KILL lets the init process (tini, running as root)
+ * pass a stop signal on to an app that switched users, which otherwise
+ * makes tini give up and the app die without shutting down. It reaches
+ * only the container's own processes.
  */
 export const KEPT_CAPABILITIES = [
 	"CHOWN",
 	"SETUID",
 	"SETGID",
 	"NET_BIND_SERVICE",
+	"KILL",
 ] as const;
 
 /**
  * What a container with storage keeps on top: images like PostgreSQL's
  * set up their data directory as root before switching users, which
  * needs DAC_OVERRIDE and FOWNER once the directory belongs to that user
- * (the second start on kept data); KILL lets the init process pass a
- * stop signal on to it, so it shuts down cleanly instead of being
- * killed. All three are among Docker's defaults, and none reaches
- * beyond the container.
+ * (the second start on kept data). Both are among Docker's defaults, and
+ * neither reaches beyond the container.
  */
-export const STORAGE_CAPABILITIES = ["DAC_OVERRIDE", "FOWNER", "KILL"] as const;
+export const STORAGE_CAPABILITIES = ["DAC_OVERRIDE", "FOWNER"] as const;
+
+/**
+ * Apps are the first the kernel ends when the host runs out of memory,
+ * before petri.'s own services (which keep Docker's 0). Each app's own
+ * limit is the usual bound; this matters when their sum is more than the
+ * host has.
+ */
+export const OOM_SCORE_ADJ = 500;
 
 /** A volume of the deployment, mounted into the container. */
 export interface StorageMount {
@@ -894,6 +904,7 @@ export function createBody(spec: ContainerSpec) {
 				...(storage.length > 0 ? STORAGE_CAPABILITIES : []),
 			],
 			SecurityOpt: ["no-new-privileges:true"],
+			OomScoreAdj: OOM_SCORE_ADJ,
 			Privileged: false,
 			// No host ports, paths or devices; only the deployment's volumes.
 			PublishAllPorts: false,
