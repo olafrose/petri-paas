@@ -452,7 +452,9 @@ and every build does.
   user asks.
 - Errors come as \`{"error": {"code", "message", "details", "help"}}\`.
   401: no or a bad key (\`help\` links to this guide); 403: the key
-  lacks a scope (say which to your user); 429: wait and retry.
+  lacks a scope (say which to your user); 429: wait as long as
+  \`Retry-After\` says, then retry. A key may make 600 requests a minute,
+  60 of them changes (anything but \`GET\`) an hour.
 
 ## Endpoints
 
