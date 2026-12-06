@@ -215,14 +215,20 @@ one; that also signs out all sessions.
 ## 5. Check the firewall
 
 ```bash
-PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81" \
+PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81,192.168.0.2 53" \
 scripts/probe-egress.sh
 ```
 
 `PROBE_LAN_TARGETS` lists machines that must stay unreachable from apps,
-and that are listening (here: the router's web UI and NPM's admin UI).
-Every check must pass. Run it again after changing the firewall or the
-host's network.
+and that are listening (here: the router's web UI, NPM's admin UI and
+the LAN's DNS resolver). Every check must pass. Run it again after
+changing the firewall or the host's network, and after an update that
+changes `infrastructure/firewall` (then first
+`sudo scripts/install-firewall.sh`).
+
+Apps still resolve names through Docker, which asks the host's
+resolver: a name that only the LAN knows resolves for them too (its
+address stays unreachable). Give LAN-only names nothing secret.
 
 ## 6. DNS and certificate
 

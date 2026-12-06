@@ -15,6 +15,12 @@
 #                        "host port" pairs separated by commas, e.g. the
 #                        router and NPM's admin UI: "192.168.0.1 80,192.168.0.5 81".
 #                        They must be listening, or the check proves nothing.
+#                        Include the LAN's DNS resolver ("192.168.0.2 53"):
+#                        apps resolve names through Docker, never directly.
+#   PROBE_EDGE_CONTAINER the edge proxy (default: petri-edge, else the
+#                        development stack's): joined to the probe's app
+#                        network, as to every app's, to check that its admin
+#                        API has no port there. Skipped if none runs.
 #
 # Every "must not reach" target is a service that is listening, so a
 # failed connection means blocked, not just closed.
@@ -38,6 +44,19 @@ BUILDKIT_ADDR=${PROBE_BUILDKIT_ADDR:-tcp://buildkitd:1234}
 BUILDKIT_IMAGE=moby/buildkit:v0.34.2-rootless
 PROBE_IMAGE=busybox:1.37
 PUBLIC_TARGET="1.1.1.1 443"
+# A public mail server: port 25 is blocked even where the internet isn't
+# (some networks, like CI's, block it upstream too).
+MAIL_TARGET="smtp.gmail.com 25"
+
+EDGE=${PROBE_EDGE_CONTAINER:-}
+if [ -z "$EDGE" ]; then
+	for name in petri-edge petri-dev-edge-1; do
+		if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; then
+			EDGE=$name
+			break
+		fi
+	done
+fi
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 app_net="petri-probe-$run"
@@ -46,6 +65,7 @@ outside_net="petri-probe-outside-$run"
 failures=0
 
 cleanup() {
+	[ -z "$EDGE" ] || docker network disconnect -f "$app_net" "$EDGE" >/dev/null 2>&1 || true
 	docker rm -f "probe-peer-$run" "probe-other-$run" "probe-outside-$run" \
 		"probe-host-$run" >/dev/null 2>&1 || true
 	docker network rm "$app_net" "$other_net" "$outside_net" >/dev/null 2>&1 || true
@@ -90,10 +110,24 @@ host-lan-address blocked $host_lan $host_port
 host-via-gateway blocked $gateway $host_port
 host-published-port blocked $host_lan $published
 other-service-container blocked $(address_of "probe-outside-$run" "$outside_net") 80
-other-app-network blocked $(address_of "probe-other-$run" "$other_net") 80"
+other-app-network blocked $(address_of "probe-other-$run" "$other_net") 80
+mail blocked $MAIL_TARGET"
 if [ -n "${PROBE_LAN_TARGETS:-}" ]; then
 	TARGETS="$TARGETS
 $(echo "$PROBE_LAN_TARGETS" | tr ',' '\n' | sed 's/^ *\(.*\)$/lan:\1/; s/^lan:\([^ ]*\) /lan:\1 blocked \1 /')"
+fi
+
+# The edge proxy joins every routed app's network. Its admin API is a
+# Unix socket: Caddy's default admin port must not answer, while its
+# proxy port shows that the edge is really there.
+if [ -n "$EDGE" ]; then
+	docker network connect "$app_net" "$EDGE"
+	edge_address=$(address_of "$EDGE" "$app_net")
+	EDGE_TARGETS="edge-proxy reach $edge_address 8080
+edge-admin blocked $edge_address 2019"
+else
+	echo "No edge proxy running: its admin port is not checked."
+	EDGE_TARGETS=""
 fi
 
 # Runs inside the app container and the build step. Prints
@@ -108,6 +142,9 @@ echo "$TARGETS" | while read -r name expected host port; do
 done
 nslookup example.com >/dev/null 2>&1 && code=0 || code=1
 echo "RESULT dns-lookup reach $code"
+# Networks are IPv4 only: no address beyond the loopback's.
+ip -6 addr show scope global 2>/dev/null | grep -q inet6 && code=0 || code=1
+echo "RESULT ipv6-address blocked $code"
 PROBE
 
 report() { # where; reads RESULT lines
@@ -128,7 +165,8 @@ report() { # where; reads RESULT lines
 }
 
 echo "From an app network:"
-docker run --rm --network "$app_net" -e TARGETS="$TARGETS" \
+docker run --rm --network "$app_net" -e TARGETS="$TARGETS${EDGE_TARGETS:+
+$EDGE_TARGETS}" \
 	-v "$context/probe.sh:/probe.sh:ro" "$PROBE_IMAGE" sh /probe.sh \
 	| grep '^RESULT' >"/tmp/probe-$run" || true
 report app <"/tmp/probe-$run"
