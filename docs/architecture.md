@@ -996,7 +996,8 @@ API keys should support scopes such as:
 -   `deploy:delete`
 
 Keys must be revocable. The API should also support sensible rate limits
-and request validation.
+and request validation. Each key may make 600 requests a minute, 60 of
+them changes an hour (429 with `Retry-After` beyond).
 
 Assistants don't need the owner to hand them a key: they can ask for
 one. `POST /api/v1/access-requests` (public) answers with a short code,
@@ -1154,7 +1155,10 @@ Application containers must:
 -   Never run in privileged mode.
 -   Never mount the Docker socket.
 -   Never publish host ports.
--   Run with resource limits.
+-   Run with resource limits: memory, CPU and processes enforced by
+    the kernel; what a container writes to its own files, measured by
+    the worker (Docker can't limit it without XFS quotas), which stops
+    an app past 1 GB.
 -   Use restricted Linux capabilities.
 -   Avoid root execution where possible.
 -   Be isolated from control-plane services.
@@ -1183,7 +1187,9 @@ Particular care is needed around:
 Because NPM and other homelab services sit on the LAN, outbound traffic
 from application containers must be filtered on the petri. host. By
 default, containers may reach the public internet but not private
-address ranges. The same restriction applies to build steps.
+address ranges, nor mail servers on port 25 (a common abuse that would
+put the homelab's address on blocklists). The same restriction applies
+to build steps.
 
 Git source URLs must be validated to reduce SSRF risks. Repository
 protocols and reachable destinations should be restricted.
