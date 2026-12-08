@@ -18,6 +18,9 @@
 #   PETRI_BACKUP_DIR    where database backups go (default: ~/petri-backups)
 #   PROBE_LAN_TARGETS   passed on to the probe (see scripts/probe-egress.sh)
 #
+# Updating forward, it hands over to the target's copy of this script,
+# so a long jump runs the newest updater, not the checkout's.
+#
 # A change that needs something done by hand gets an entry in
 # docs/update-steps.md; this script shows the new ones.
 #
@@ -27,7 +30,13 @@ set -eu
 
 # All in a function: `git checkout` may replace this file while it runs.
 main() {
-	cd "$(dirname "$0")/.."
+	if [ -n "${PETRI_UPDATE_DIR:-}" ]; then
+		# Handed over from an older copy (below): $0 is a temporary file.
+		rm -f "$0"
+		cd "$PETRI_UPDATE_DIR"
+	else
+		cd "$(dirname "$0")/.."
+	fi
 	check=""
 	yes=""
 	target_ref=""
@@ -59,6 +68,7 @@ pick one from \`git log --first-parent origin/main\`."
 	if [ -n "$running" ] && git cat-file -e "$running^{commit}" 2>/dev/null; then
 		from=$running
 	fi
+	handover "$@"
 
 	echo "Checkout:  $(describe "$current")"
 	echo "Running:   $( [ -n "$running" ] && describe "$running" || echo "(stack not running)")"
@@ -175,6 +185,25 @@ commit: wait, or pick another from \`git log --first-parent origin/main\`."
 fail() {
 	echo "$*" >&2
 	exit 1
+}
+
+# Updating forward, runs the target's copy of this script instead, if it
+# differs and knows how to take over (PETRI_UPDATE_DIR): what it checks
+# and does is then the target's, not the older checkout's. A rollback
+# keeps this copy, which knows the newer version being undone.
+handover() { # args
+	[ -z "${PETRI_UPDATE_DIR:-}" ] || return 0
+	git merge-base --is-ancestor "$from" "$target" || return 0
+	newer=$(mktemp)
+	if ! git show "$target:scripts/update.sh" >"$newer" 2>/dev/null ||
+		! grep -q PETRI_UPDATE_DIR "$newer" ||
+		cmp -s "$newer" scripts/update.sh; then
+		rm -f "$newer"
+		return 0
+	fi
+	echo "Running the updater of $(git rev-parse --short=7 "$target"), newer than this one."
+	echo
+	PETRI_UPDATE_DIR=$(pwd) exec sh "$newer" "$@"
 }
 
 describe() { # commit
