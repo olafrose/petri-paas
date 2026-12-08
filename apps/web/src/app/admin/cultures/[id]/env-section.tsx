@@ -92,7 +92,7 @@ export function EnvSection({
 
 	if (editing) {
 		return (
-			<form className={styles.form} onSubmit={save} noValidate>
+			<form className={styles.form} method="post" onSubmit={save} noValidate>
 				<EnvEditor
 					rows={rows}
 					onChange={setRows}

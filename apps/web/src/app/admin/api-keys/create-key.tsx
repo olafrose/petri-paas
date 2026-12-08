@@ -64,7 +64,7 @@ export function CreateKey({ publicUrl }: { publicUrl: string }) {
 	}
 
 	return (
-		<form className={styles.form} onSubmit={onSubmit} noValidate>
+		<form className={styles.form} method="post" onSubmit={onSubmit} noValidate>
 			<Field
 				label="Name"
 				hint="Who or what uses it, e.g. “laptop assistant”"

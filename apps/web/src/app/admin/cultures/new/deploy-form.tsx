@@ -104,7 +104,7 @@ export function DeployForm({
 		paths.map((path) => fields[path]).find(Boolean);
 
 	return (
-		<form className={styles.form} onSubmit={onSubmit} noValidate>
+		<form className={styles.form} method="post" onSubmit={onSubmit} noValidate>
 			<fieldset className={styles.tabs}>
 				<legend className={styles.hidden}>Source</legend>
 				<button
