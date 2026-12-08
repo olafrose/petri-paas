@@ -29,9 +29,17 @@ const size = (bytes: number) =>
 		? `${Math.round(bytes / 1024 ** 2)} MB`
 		: `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 
-/** Bytes available to unprivileged writers on the path's filesystem. */
-export async function freeBytes(path: string) {
+/** statfs's type of a tmpfs. */
+const TMPFS_MAGIC = 0x01021994;
+
+/**
+ * Bytes available to unprivileged writers on the path's filesystem, or
+ * null if it is in memory (e.g. a development machine's /tmp): that's not
+ * the disk, and it has a size of its own.
+ */
+export async function freeBytes(path: string): Promise<number | null> {
 	const stats = await statfs(path);
+	if (stats.type === TMPFS_MAGIC) return null;
 	return stats.bavail * stats.bsize;
 }
 
@@ -47,7 +55,7 @@ export async function ensureFreeSpace(
 ) {
 	for (const path of paths) {
 		const available = await free(path);
-		if (available < min) {
+		if (available !== null && available < min) {
 			throw new StepFailure(
 				`petri.'s disk is almost full (${size(available)} free; a build needs ${size(min)}). Delete cultures that are no longer needed, or give the host more disk, then redeploy`,
 			);
