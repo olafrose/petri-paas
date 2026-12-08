@@ -8,7 +8,8 @@
 #   -y                            don't ask before changing anything
 #
 # Shows the incoming changes and what needs attention (new settings in
-# .env.example, migrations, firewall), backs up the database, then moves
+# .env.example, migrations, firewall, and the steps by hand from
+# docs/update-steps.md that are new), backs up the database, then moves
 # the checkout and the images to the same commit: it sets
 # PETRI_TAG=sha-<commit> in .env, so a later `docker compose pull` keeps
 # that version. Starts the stack and waits until it's healthy. If the
@@ -16,6 +17,9 @@
 #
 #   PETRI_BACKUP_DIR    where database backups go (default: ~/petri-backups)
 #   PROBE_LAN_TARGETS   passed on to the probe (see scripts/probe-egress.sh)
+#
+# A change that needs something done by hand gets an entry in
+# docs/update-steps.md; this script shows the new ones.
 #
 # Images exist only for commits CI published from main
 # (`git log --first-parent origin/main`), a few minutes after the merge.
@@ -76,6 +80,11 @@ pick one from \`git log --first-parent origin/main\`."
 		git log --first-parent --format='  %h %ad %s' --date=short "$target..$from"
 	fi
 	echo
+	if [ "$direction" = update ]; then
+		steps=$(steps_since "$from" "$target")
+	else
+		steps=""
+	fi
 	attention "$from" "$target"
 
 	if [ -n "$check" ]; then
@@ -151,6 +160,12 @@ commit: wait, or pick another from \`git log --first-parent origin/main\`."
 	echo "Done: $(describe "$target") ($direction)."
 	[ -f "$backup" ] && echo "Backup: $backup"
 	echo "Roll back: scripts/update.sh $(git rev-parse --short=7 "$from")"
+	if [ -n "$steps" ]; then
+		echo
+		echo "Still to do by hand ($STEPS):"
+		echo
+		echo "$steps" | sed 's/^./  &/'
+	fi
 	if [ ! -f scripts/update.sh ]; then
 		echo "This version has no scripts/update.sh; to update again:"
 		echo "  git checkout main && scripts/update.sh"
@@ -222,16 +237,47 @@ attention() { # from to
 		echo "The firewall changed: it's reinstalled (sudo) and checked afterwards."
 		notes=1
 	fi
-	if [ "$(version_notes "$1")" != "$(version_notes "$2")" ]; then
-		echo "New version notes: read docs/operations.md, Upgrading, Version notes."
+	if [ -n "$steps" ]; then
+		echo "Steps by hand for this update ($STEPS; shown again at the end):"
+		echo
+		echo "$steps" | sed 's/^./  &/'
+		notes=1
+	elif [ "$direction" = rollback ] &&
+		undone=$(steps_since "$2" "$1" | sed -n 's/^## //p') && [ -n "$undone" ]; then
+		echo "Steps by hand of the versions undone ($STEPS); undo them if needed:"
+		echo "$undone" | sed 's/^/  /'
 		notes=1
 	fi
 	[ -n "$notes" ] || echo "Nothing needs attention."
 	echo
 }
 
-version_notes() { # commit
-	git show "$1:docs/operations.md" | sed -n '/^### Version notes/,/^## /p'
+STEPS=docs/update-steps.md
+
+# The entries of $STEPS at `to` that `from` doesn't have, whole. Before
+# that file existed, its notes were in the operations guide, as
+# "**<task>** ...": entries of those tasks count as known.
+steps_since() { # from to
+	old=$(mktemp)
+	if ! git show "$1:$STEPS" >"$old" 2>/dev/null; then
+		git show "$1:docs/operations.md" 2>/dev/null |
+			sed -n '/^### Version notes/,/^## /p' |
+			sed -n 's/^\*\*\([0-9][0-9.]*\)\*\*.*/TASK \1/p' >"$old"
+	fi
+	git show "$2:$STEPS" 2>/dev/null | awk -v old="$old" '
+		BEGIN {
+			while ((getline line < old) > 0) {
+				if (line ~ /^## /) known[line] = 1
+				if (line ~ /^TASK /) task[substr(line, 6)] = 1
+			}
+		}
+		/^## / { show = !($0 in known) && !($2 in task); blank = 0 }
+		!show { next }
+		# Blank lines only between text, never at the end.
+		/^$/ { blank++; next }
+		{ while (blank > 0) { print ""; blank-- } print }
+	'
+	rm -f "$old"
 }
 
 main "$@"
