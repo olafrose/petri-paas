@@ -89,7 +89,7 @@ export function RenameForm({
 		// Not a valid hostname yet; the API says why on saving.
 	}
 	return (
-		<form className={styles.form} onSubmit={onSubmit} noValidate>
+		<form className={styles.form} method="post" onSubmit={onSubmit} noValidate>
 			<div className={styles.inline}>
 				<Field label="Name" error={fields.name}>
 					<input

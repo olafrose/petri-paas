@@ -68,7 +68,7 @@ export function ProjectForm({
 	}
 
 	return (
-		<form className={styles.form} onSubmit={onSubmit} noValidate>
+		<form className={styles.form} method="post" onSubmit={onSubmit} noValidate>
 			<Field label="Name" error={fields.name}>
 				<input
 					name="name"

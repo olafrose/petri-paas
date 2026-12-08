@@ -55,7 +55,7 @@ export function Decide({ request }: { request: AccessRequest }) {
 	}
 
 	return (
-		<form className={styles.form} onSubmit={grant} noValidate>
+		<form className={styles.form} method="post" onSubmit={grant} noValidate>
 			<fieldset className={styles.group}>
 				<legend>Scopes</legend>
 				{requested.map(({ scope, text }) => (

@@ -1,13 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import styles from "./login.module.css";
 
 export function LoginForm({ next }: { next: string }) {
 	const router = useRouter();
 	const [error, setError] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
+	// Until React handles the form, a click would make the browser send it
+	// itself: as a GET, with the password in the address (and in logs).
+	const [hydrated, setHydrated] = useState(false);
+	useEffect(() => setHydrated(true), []);
 
 	async function onSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -37,7 +41,7 @@ export function LoginForm({ next }: { next: string }) {
 	}
 
 	return (
-		<form className={styles.form} onSubmit={onSubmit}>
+		<form className={styles.form} method="post" onSubmit={onSubmit}>
 			<h1>Sign in</h1>
 			<label>
 				Email
@@ -57,7 +61,7 @@ export function LoginForm({ next }: { next: string }) {
 					{error}
 				</p>
 			)}
-			<button type="submit" disabled={pending}>
+			<button type="submit" disabled={pending || !hydrated}>
 				{pending ? "Signing in…" : "Sign in"}
 			</button>
 		</form>
