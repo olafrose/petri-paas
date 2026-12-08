@@ -21,7 +21,20 @@ describe("ensureFreeSpace", () => {
 		);
 	});
 
+	test("doesn't count a filesystem in memory", async () => {
+		const free = async (path: string) => (path === "/tmp" ? null : 50 * GB);
+		await expect(
+			ensureFreeSpace(["/", "/tmp"], 5 * GB, free),
+		).resolves.toBeUndefined();
+	});
+
 	test("measures a real filesystem", async () => {
-		expect(await freeBytes("/")).toBeGreaterThan(0);
+		const free = await freeBytes("/");
+		expect(free === null || free > 0).toBe(true);
+	});
+
+	test("recognizes a tmpfs", async () => {
+		// /dev/shm is a tmpfs on Linux.
+		expect(await freeBytes("/dev/shm")).toBeNull();
 	});
 });
