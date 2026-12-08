@@ -27,7 +27,7 @@
 		"dist"
 	],
 	"devDependencies": {
-		"@types/node": "^24.19.2",
+		"@types/node": "^24.19.4",
 		"@types/yauzl": "^3.4.0"
 	}
 }
