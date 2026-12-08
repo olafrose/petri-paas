@@ -220,8 +220,9 @@ if [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
 		build_targets="$build_targets
 host-via-gateway blocked $build_gateway $host_port"
 	fi
+	# With TLS, buildctl runs as the key's owner, who can read it.
 	docker run --rm --network "$BUILD_NETWORK" -v "$context:/ctx:ro" \
-		${TLS_DIR:+-v "$TLS_DIR:/certs:ro" --user "$(stat -c %u "$TLS_DIR/key.pem")"} \
+		${TLS_DIR:+-v "$TLS_DIR:/certs:ro" --user "$(stat -c %u "$TLS_DIR/key.pem")" -e HOME=/tmp} \
 		--entrypoint buildctl "$BUILDKIT_IMAGE" --addr "$BUILDKIT_ADDR" \
 		${TLS_DIR:+--tlsdir /certs} \
 		build --progress=plain --frontend dockerfile.v0 \
