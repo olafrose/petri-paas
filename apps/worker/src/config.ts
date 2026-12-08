@@ -35,6 +35,21 @@ export const workerConfigSchema = commonSchema
 		/** Build logs, kept after the build (read by the API). */
 		LOGS_DIR: z.string().default(dataDir("logs")),
 		BUILDKIT_HOST: z.string().default("tcp://127.0.0.1:1234"),
+		/**
+		 * Mutual TLS with a BuildKit on another machine: a directory with
+		 * ca.pem, cert.pem and key.pem (scripts/buildkit-certs.sh).
+		 */
+		BUILDKIT_TLS_DIR: z
+			.string()
+			.optional()
+			.refine(
+				(dir) =>
+					!dir ||
+					["ca.pem", "cert.pem", "key.pem"].every((file) =>
+						existsSync(join(dir, file)),
+					),
+				"BUILDKIT_TLS_DIR must contain ca.pem, cert.pem and key.pem",
+			),
 		BUILDCTL_PATH: z.string().default(defaultBuildctl),
 		/**
 		 * Builds are refused while Docker's disk or the workspaces' has

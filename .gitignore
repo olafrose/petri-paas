@@ -15,6 +15,9 @@ apps/web/next-env.d.ts
 # Local tools (scripts/install-buildctl.sh)
 .tools/
 
+# Certificates for a build VM (scripts/buildkit-certs.sh)
+buildkit-certs/
+
 # Playwright output (e2e/)
 e2e/report/
 e2e/results/

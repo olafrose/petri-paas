@@ -11,6 +11,12 @@
 #                        stack's petri-dev_build, else production's petri_build)
 #   PROBE_BUILDKIT_ADDR  buildkitd's address on it (tcp://buildkitd:1234)
 #   PROBE_SKIP_BUILD=1   check apps only
+# Builds on a separate VM (docs/operations.md) are checked from the petri.
+# host, through the worker's connection:
+#   PROBE_BUILDKIT_ADDR     the build VM, e.g. tcp://192.168.0.73:1234
+#   PROBE_BUILDKIT_TLS_DIR  the worker's certificates (BUILDKIT_CERTS)
+# and the build VM's own address belongs in PROBE_LAN_TARGETS too (e.g.
+# its SSH, "192.168.0.73 22"): a build must not reach the VM it runs on.
 #   PROBE_LAN_TARGETS    other machines that must be unreachable, as
 #                        "host port" pairs separated by commas, e.g. the
 #                        router and NPM's admin UI: "192.168.0.1 80,192.168.0.5 81".
@@ -27,7 +33,16 @@
 set -eu
 
 BUILD_NETWORK=${PROBE_BUILD_NETWORK:-}
-if [ -z "$BUILD_NETWORK" ] && [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
+TLS_DIR=${PROBE_BUILDKIT_TLS_DIR:-}
+if [ -n "$TLS_DIR" ]; then
+	if [ -z "${PROBE_BUILDKIT_ADDR:-}" ]; then
+		echo "PROBE_BUILDKIT_TLS_DIR needs PROBE_BUILDKIT_ADDR, the build VM's address." >&2
+		exit 1
+	fi
+	TLS_DIR=$(cd "$TLS_DIR" && pwd)
+	# The worker's way there: any network but the build network.
+	BUILD_NETWORK=bridge
+elif [ -z "$BUILD_NETWORK" ] && [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
 	for network in petri-dev_build petri_build; do
 		if docker network inspect "$network" >/dev/null 2>&1; then
 			BUILD_NETWORK=$network
@@ -198,13 +213,17 @@ if [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
 	printf 'FROM %s\nCOPY probe.sh /probe.sh\nARG RUN\nARG TARGETS\nRUN sh /probe.sh\n' \
 		"$PROBE_IMAGE" >"$context/Dockerfile"
 	chmod 644 "$context/Dockerfile" "$context/probe.sh"
-	# The build network's own gateway, instead of the app network's.
-	build_gateway=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$BUILD_NETWORK")
 	build_targets=$(echo "$TARGETS" | grep -v -e '^same-network-peer' -e '^host-via-gateway')
-	build_targets="$build_targets
+	if [ -z "$TLS_DIR" ]; then
+		# The build network's own gateway, instead of the app network's.
+		build_gateway=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$BUILD_NETWORK")
+		build_targets="$build_targets
 host-via-gateway blocked $build_gateway $host_port"
+	fi
 	docker run --rm --network "$BUILD_NETWORK" -v "$context:/ctx:ro" \
+		${TLS_DIR:+-v "$TLS_DIR:/certs:ro" --user "$(stat -c %u "$TLS_DIR/key.pem")"} \
 		--entrypoint buildctl "$BUILDKIT_IMAGE" --addr "$BUILDKIT_ADDR" \
+		${TLS_DIR:+--tlsdir /certs} \
 		build --progress=plain --frontend dockerfile.v0 \
 		--local context=/ctx --local dockerfile=/ctx \
 		--opt build-arg:RUN="$run" --opt build-arg:TARGETS="$build_targets" \

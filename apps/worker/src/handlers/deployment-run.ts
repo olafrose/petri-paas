@@ -72,6 +72,8 @@ export interface DeploymentRunSettings extends HealthSettings {
 	logsDir: string;
 	uploadsDir: string;
 	buildkitHost: string;
+	/** Client certificates for a BuildKit on another machine. */
+	buildkitTlsDir?: string | undefined;
 	buildctlPath: string;
 	buildTimeoutMs?: number;
 	/** Decrypts the apps' secret settings. */
@@ -877,6 +879,7 @@ async function buildFromSource(
 	const options = deployment.buildOptions;
 	const common = {
 		buildkitHost: settings.buildkitHost,
+		buildkitTlsDir: settings.buildkitTlsDir,
 		buildctlPath: settings.buildctlPath,
 		signal,
 		...(settings.buildTimeoutMs && { timeoutMs: settings.buildTimeoutMs }),

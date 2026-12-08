@@ -99,6 +99,7 @@ await registerHandlers(queue, {
 		logsDir: config.LOGS_DIR,
 		uploadsDir: config.UPLOADS_DIR,
 		buildkitHost: config.BUILDKIT_HOST,
+		buildkitTlsDir: config.BUILDKIT_TLS_DIR,
 		buildctlPath: config.BUILDCTL_PATH,
 		workerContainer: config.WORKER_CONTAINER,
 		secrets,

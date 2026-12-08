@@ -1355,8 +1355,37 @@ with nothing else on it.
 has no BuildKit, and a build cannot reach the petri. host or the LAN
 (probe); the dev machine still builds locally.
 
-**To decide** (owner): the build VM's size (proposed: 2 vCPU, 4 GB RAM,
-40 GB disk) and whether builds of the dev machine go there too.
+**Decided** (owner): the build VM gets 2 vCPU, 4 GB RAM and 40 GB disk;
+the dev machine keeps building locally. The code comes first; the
+production switch follows once the VM exists.
+
+**Done so far** (the code; tried on the dev machine with a second,
+TLS-only BuildKit on the build network):
+
+-   `scripts/buildkit-certs.sh` makes a CA, the daemon's certificate
+    (for the VM's addresses) and the worker's. The daemon accepts only
+    clients with a certificate from that CA; without one, or with one
+    from another CA, the connection is refused, and the build fails as
+    "The build service refused the connection".
+-   The worker passes `BUILDKIT_TLS_DIR` to buildctl (`--tlsdir`).
+-   `infrastructure/build-vm/compose.yml` runs only BuildKit, with TLS,
+    on the `pb-build` network, so the firewall of 3.3 filters its
+    builds. On the VM, `install-firewall.sh --only-from <petri. host>
+    --ports 1234` (`--only-from` is `--npm` under a better name there).
+-   `infrastructure/compose/remote-build.yml`, added by `COMPOSE_FILE`
+    in `.env`, leaves out the local BuildKit and takes the worker off
+    the build network (whose traffic may not reach the LAN, where the
+    VM is). Installations without it are unchanged.
+-   `install-firewall.sh --build-vm <address>` on the petri. host drops
+    every connection the VM opens; replies to the worker pass (tried in
+    network namespaces).
+-   The probe checks builds through the worker's connection
+    (`PROBE_BUILDKIT_ADDR`, `PROBE_BUILDKIT_TLS_DIR`); CI runs it, and
+    the BuildKit tests, against a TLS-only BuildKit as well.
+-   The operations guide: *Builds on a separate VM*.
+
+Open: the VM, then the steps of that section in production, and the
+probe there.
 
 ### 6.6 Backup and restore
 

@@ -1,0 +1,21 @@
+# Builds on a separate VM (docs/operations.md, "Builds on a separate VM"):
+# added to docker-compose.yml by a line in .env,
+#   COMPOSE_FILE=docker-compose.yml:infrastructure/compose/remote-build.yml
+# with BUILDKIT_HOST (the build VM, e.g. tcp://192.168.0.73:1234) and
+# BUILDKIT_CERTS (the client's certificates from scripts/buildkit-certs.sh,
+# default ./buildkit-certs).
+
+services:
+  # No BuildKit on the petri. host.
+  buildkitd:
+    profiles: [local-build]
+
+  worker:
+    environment:
+      BUILDKIT_HOST: ${BUILDKIT_HOST:?Set BUILDKIT_HOST to the build VM}
+      BUILDKIT_TLS_DIR: /etc/petri/buildkit
+    # Not on the build network: its traffic may not reach the LAN, and the
+    # build VM is on the LAN.
+    networks: !override [internal, docker]
+    volumes:
+      - ${BUILDKIT_CERTS:-./buildkit-certs}:/etc/petri/buildkit:ro
