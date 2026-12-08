@@ -40,6 +40,19 @@ if [ -z "$BUILD_NETWORK" ] && [ "${PROBE_SKIP_BUILD:-}" != 1 ]; then
 		exit 1
 	fi
 fi
+# Each LAN target is "host port": anything else would be probed as a
+# host that doesn't exist and prove nothing.
+if [ -n "${PROBE_LAN_TARGETS:-}" ]; then
+	echo "$PROBE_LAN_TARGETS" | tr ',' '\n' | while read -r host port rest; do
+		if ! echo "$host" | grep -Eq '^[A-Za-z0-9.:-]+$' ||
+			! echo "$port" | grep -Eq '^[0-9]+$' || [ -n "$rest" ]; then
+			echo "PROBE_LAN_TARGETS: \"$host${port:+ $port}${rest:+ $rest}\" is not \"host port\"," >&2
+			echo "e.g. PROBE_LAN_TARGETS=\"192.168.0.1 80,192.168.0.5 81\"." >&2
+			exit 1
+		fi
+	done || exit 1
+fi
+
 BUILDKIT_ADDR=${PROBE_BUILDKIT_ADDR:-tcp://buildkitd:1234}
 BUILDKIT_IMAGE=moby/buildkit:v0.34.2-rootless
 PROBE_IMAGE=busybox:1.37
