@@ -442,6 +442,13 @@ confirm:
 
 It ends with the command to roll back. `-y` skips the question.
 
+Updating forward, the script first hands over to the target's copy of
+itself, so one update across many versions runs the newest updater and
+its checks. A checkout from before that (2026-12) still runs its own
+copy: there, `git pull --ff-only` first, then `scripts/update.sh`.
+That's safe: changes are counted from the version that runs, not from
+the checkout.
+
 ### By hand
 
 ```bash
