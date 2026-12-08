@@ -20,6 +20,8 @@ Internet ──443──> router ──> NPM VM (TLS, two static proxy hosts)
                 Docker socket proxy, edge proxy (Caddy), apps
 ```
 
+BuildKit can move to a VM of its own: see *Builds on a separate VM*.
+
 Only NPM reaches the two published ports; apps and builds reach the
 internet but nothing on the LAN. Both are enforced by the host firewall
 (step 3).
@@ -312,6 +314,100 @@ Open the printed `url` from outside: it shows "Hello from petri.". If
 the status ends in `failed`, `$PETRI/api/v1/deployments/$ID/events`
 says which step failed and why. Delete the test app with
 `curl -X DELETE -H "authorization: Bearer $KEY" $PETRI/api/v1/deployments/$ID`.
+
+------------------------------------------------------------------------
+
+## Builds on a separate VM
+
+Optional, and recommended once petri. builds code that isn't yours.
+BuildKit runs rootless, with seccomp and AppArmor off (rootless mode
+needs that); a build that escapes it lands on the petri. host, next to
+the database, the worker and Docker. On a VM of its own, it finds
+nothing there. The worker connects to it with mutual TLS; the source
+goes there and the image comes back over that connection.
+
+```text
+petri. host ──TLS, port 1234──> build VM: buildkitd only
+       ↑ (replies only)              │ builds: public internet only
+       └─────────────────────────────┘
+```
+
+Addresses below: build VM `192.168.0.11`, petri. host `192.168.0.10`.
+
+**The VM.** Proxmox, Debian 13, 2 vCPU (type `x86-64-v3` or `host`),
+4 GB RAM (ballooning off), 40 GB disk (BuildKit's cache takes up to
+20 GB), a fixed address; nothing else on it. As in step 1: Docker
+Engine with Compose, `git nftables qemu-guest-agent
+unattended-upgrades`, and the log cap. No XFS needed.
+
+**Certificates.** On your admin machine (with `openssl` and a checkout),
+for the address the worker will use:
+
+```bash
+scripts/buildkit-certs.sh ~/petri-buildkit-certs 192.168.0.11
+scp -r ~/petri-buildkit-certs/daemon build-vm:/tmp/buildkit-certs
+scp -r ~/petri-buildkit-certs/client petri-host:/tmp/buildkit-certs
+```
+
+Keep `~/petri-buildkit-certs/ca` off both VMs: its key makes
+certificates the build VM accepts. They are valid for five years; to
+renew, make a new set and replace both sides.
+
+**On the build VM:**
+
+```bash
+sudo mkdir -p /opt/petri && sudo chown "$USER" /opt/petri
+git clone https://github.com/olafrose/petri-paas.git /opt/petri
+cd /opt/petri
+mv /tmp/buildkit-certs /opt/petri/buildkit-certs
+sudo chown -R 1000:1000 buildkit-certs    # rootless BuildKit's user
+echo BUILDKIT_CERTS=/opt/petri/buildkit-certs > infrastructure/build-vm/.env
+# Builds: public internet only. Port 1234: only from the petri. host.
+sudo scripts/install-firewall.sh --only-from 192.168.0.10 --ports 1234 \
+  --ssh-from 192.168.0.0/24
+docker compose -f infrastructure/build-vm/compose.yml up -d
+```
+
+Updating it: `git pull`, `sudo scripts/install-firewall.sh` if
+`infrastructure/firewall` changed, and the `up -d` again.
+
+**On the petri. host:**
+
+```bash
+cd /opt/petri
+mv /tmp/buildkit-certs /opt/petri/buildkit-certs
+sudo chown -R 1000:1000 buildkit-certs    # the worker's user
+cat >>.env <<'EOF'
+COMPOSE_FILE=docker-compose.yml:infrastructure/compose/remote-build.yml
+BUILDKIT_HOST=tcp://192.168.0.11:1234
+EOF
+# The build VM may answer the worker, nothing more. Give all the
+# options again: the access rules are written anew.
+sudo scripts/install-firewall.sh --npm 192.168.0.5 --ssh-from 192.168.0.0/24 \
+  --build-vm 192.168.0.11
+docker compose up -d
+# The local BuildKit isn't needed anymore, nor its cache and network:
+docker compose --profile local-build rm -sf buildkitd
+docker volume rm petri_buildkit-state
+docker network rm petri_build
+```
+
+Then deploy something (step 8) and check:
+
+```bash
+# Builds reach neither the LAN, nor this host, nor the build VM itself:
+PROBE_BUILDKIT_ADDR=tcp://192.168.0.11:1234 PROBE_BUILDKIT_TLS_DIR=buildkit-certs \
+PROBE_LAN_TARGETS="192.168.0.1 80,192.168.0.5 81,192.168.0.2 53,192.168.0.11 22" \
+scripts/probe-egress.sh
+# On the build VM: it can't open connections to the petri. host:
+timeout 3 bash -c '</dev/tcp/192.168.0.10/22' && echo REACHED || echo blocked
+```
+
+If builds fail with "The build service refused the connection", the
+certificates don't match (another set on each side, or made for another
+address than `BUILDKIT_HOST`'s); `docker compose logs worker` has
+BuildKit's own message. Back to a local BuildKit: remove the two lines
+from `.env` and `docker compose up -d`.
 
 ------------------------------------------------------------------------
 

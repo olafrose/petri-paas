@@ -308,3 +308,39 @@ describe("limits and failures", { timeout: 120_000 }, () => {
 		expect(lines.join("\n")).toMatch(output("line 200"));
 	});
 });
+
+// A BuildKit that wants a client certificate, as on a build VM: CI starts
+// one with certificates from scripts/buildkit-certs.sh.
+const tlsHost = process.env.TEST_BUILDKIT_TLS_HOST;
+const tlsDir = process.env.TEST_BUILDKIT_TLS_DIR;
+
+describe.skipIf(!tlsHost || !tlsDir)(
+	"on another machine, with mutual TLS",
+	{ timeout: 120_000 },
+	() => {
+		test("builds, and the image comes back over the connection", async () => {
+			const { base, source } = project({
+				Dockerfile: `${BASE}\nRUN ${fresh()} echo over-tls\n`,
+			});
+			await buildImage(
+				options(base, source, {
+					buildkitHost: tlsHost as string,
+					buildkitTlsDir: tlsDir,
+				}),
+			);
+			expect(existsSync(join(base, "image.tar"))).toBe(true);
+			expect(readFileSync(join(base, "build.log"), "utf8")).toMatch(
+				output("over-tls"),
+			);
+		});
+
+		test("is refused without a client certificate", async () => {
+			const { base, source } = project({ Dockerfile: `${BASE}\n` });
+			const error = await failure(
+				buildImage(options(base, source, { buildkitHost: tlsHost as string })),
+			);
+			expect(error.code).toBe("buildkit_unavailable");
+			expect(error.message).toContain("TLS");
+		});
+	},
+);

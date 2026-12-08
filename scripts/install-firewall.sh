@@ -8,16 +8,21 @@
 # petri.nft). On the production host, also who may reach it:
 #
 #   --npm ADDRESS     only this address (the NPM VM) may reach the published
-#                     ports; everyone else is dropped
+#                     ports; everyone else is dropped. On a build VM:
+#                     --only-from <petri. host> --ports 1234.
+#   --only-from ADDRESS  the same as --npm
 #   --ports LIST      those ports, comma-separated (default: 3000,8080, the
 #                     defaults of WEB_PORT and EDGE_PORT)
 #   --ssh-from CIDR   SSH only from this network (e.g. 192.168.0.0/24).
 #                     Refused if your current SSH session isn't in it.
+#   --build-vm ADDRESS  the build VM: it may answer the worker, but not
+#                     open connections to this host
 #   --dry-run         print the access rules and check both files; change
 #                     nothing
 #
-# Without --npm and --ssh-from, existing access rules are kept, so an
-# update (after `git pull`) needs no options.
+# Without --npm, --ssh-from and --build-vm, existing access rules are
+# kept, so an update (after `git pull`) needs no options. With any of
+# them, the rules are written anew: give all that apply.
 #
 # Then check it with scripts/probe-egress.sh. Needs nftables
 # (Debian/Ubuntu: apt install nftables) and systemd.
@@ -28,6 +33,7 @@ unit=/etc/systemd/system/petri-firewall.service
 npm=""
 ports="3000,8080"
 ssh_from=""
+build_vm=""
 remove=""
 dry_run=""
 
@@ -35,7 +41,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--remove) remove=1 ;;
 	--dry-run) dry_run=1 ;;
-	--npm) npm=$2; shift ;;
+	--npm | --only-from) npm=$2; shift ;;
+	--build-vm) build_vm=$2; shift ;;
 	--ports) ports=$2; shift ;;
 	--ssh-from) ssh_from=$2; shift ;;
 	*) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -69,6 +76,10 @@ ipv4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
 cidr4='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
 if [ -n "$npm" ] && ! echo "$npm" | grep -Eq "$ipv4"; then
 	echo "--npm needs an IPv4 address, got: $npm" >&2
+	exit 2
+fi
+if [ -n "$build_vm" ] && ! echo "$build_vm" | grep -Eq "$ipv4"; then
+	echo "--build-vm needs an IPv4 address, got: $build_vm" >&2
 	exit 2
 fi
 if ! echo "$ports" | grep -Eq '^[0-9]{1,5}(,[0-9]{1,5})*$'; then
@@ -113,7 +124,8 @@ fi
 # egress rules. A table of its own, like those.
 access=$(mktemp)
 trap 'rm -f "$access"' EXIT
-if [ -z "$npm" ] && [ -z "$ssh_from" ] && [ -e /etc/petri/access.nft ]; then
+if [ -z "$npm" ] && [ -z "$ssh_from" ] && [ -z "$build_vm" ] &&
+	[ -e /etc/petri/access.nft ]; then
 	echo "Keeping the access rules in /etc/petri/access.nft."
 	cp /etc/petri/access.nft "$access"
 else
@@ -131,6 +143,16 @@ else
 		type filter hook prerouting priority mangle; policy accept;
 		iifname != "lo" fib daddr type local tcp dport { $ports } ip saddr != $npm counter drop
 		iifname != "lo" fib daddr type local tcp dport { $ports } meta nfproto ipv6 counter drop
+	}
+EOF
+	fi
+	if [ -n "$build_vm" ]; then
+		cat <<EOF
+	chain from_build_vm {
+		# Builds run there and may escape BuildKit: nothing it starts may
+		# reach this host or its containers. Replies to the worker pass.
+		type filter hook prerouting priority mangle; policy accept;
+		ip saddr $build_vm ct state new counter drop
 	}
 EOF
 	fi
@@ -173,4 +195,5 @@ nft list table inet petri >/dev/null
 echo "Installed and active."
 [ -n "$npm" ] && echo "  Ports $ports: only from $npm."
 [ -n "$ssh_from" ] && echo "  SSH: only from $ssh_from."
+[ -n "$build_vm" ] && echo "  Build VM $build_vm: replies only."
 echo "Check it with: scripts/probe-egress.sh"

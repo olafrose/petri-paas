@@ -70,6 +70,11 @@ export interface BuildImageOptions {
 	port?: number | undefined;
 	/** BuildKit daemon address, e.g. tcp://buildkitd:1234. */
 	buildkitHost: string;
+	/**
+	 * Mutual TLS with the daemon (a build VM): a directory with `ca.pem`,
+	 * the client's `cert.pem` and `key.pem` (scripts/buildkit-certs.sh).
+	 */
+	buildkitTlsDir?: string | undefined;
 	buildctlPath?: string;
 	timeoutMs?: number;
 	signal?: AbortSignal;
@@ -139,8 +144,6 @@ export async function buildImage(
 			: { dir: BUILDPACKS_DIR, filename: "Dockerfile" };
 
 	const args = [
-		"--addr",
-		options.buildkitHost,
 		"build",
 		"--frontend",
 		"dockerfile.v0",
@@ -206,6 +209,7 @@ export type PullImageOptions = Pick<
 	| "imageName"
 	| "outputFile"
 	| "buildkitHost"
+	| "buildkitTlsDir"
 	| "buildctlPath"
 	| "timeoutMs"
 	| "signal"
@@ -235,8 +239,6 @@ export async function pullImage(options: PullImageOptions): Promise<void> {
 		await mkdir(dir);
 		await writeFile(join(dir, "Dockerfile"), `FROM ${options.image}\n`);
 		await run([
-			"--addr",
-			options.buildkitHost,
 			"build",
 			"--frontend",
 			"dockerfile.v0",
@@ -252,7 +254,10 @@ export async function pullImage(options: PullImageOptions): Promise<void> {
 	});
 }
 
-/** Runs `work` with a scratch home for buildctl and its log. */
+/**
+ * Runs `work` with a scratch home for buildctl and its log; `run` adds
+ * the daemon's address and TLS settings to buildctl's arguments.
+ */
 async function withBuildctl(
 	options: PullImageOptions | BuildImageOptions,
 	work: (home: string, run: (args: string[]) => Promise<void>) => Promise<void>,
@@ -265,8 +270,10 @@ async function withBuildctl(
 			)
 		: null;
 	try {
+		const daemon = ["--addr", options.buildkitHost];
+		if (options.buildkitTlsDir) daemon.push("--tlsdir", options.buildkitTlsDir);
 		await work(home, (args) =>
-			runBuildctl(options.buildctlPath ?? "buildctl", args, {
+			runBuildctl(options.buildctlPath ?? "buildctl", [...daemon, ...args], {
 				env: { PATH: process.env.PATH, HOME: home, LANG: "C" },
 				timeoutMs: options.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS,
 				signal: options.signal,
@@ -547,6 +554,18 @@ function classify(lines: string[]): BuildError {
 		return new BuildError(
 			"buildkit_unavailable",
 			"The build service is not reachable",
+		);
+	}
+	// A BuildKit on another machine that refuses the worker's certificate
+	// (or has none of petri.'s), or wants one the worker doesn't send.
+	if (
+		/tls:|x509:|error reading server preface|authentication handshake failed/i.test(
+			text,
+		)
+	) {
+		return new BuildError(
+			"buildkit_unavailable",
+			"The build service refused the connection: check its TLS certificates (BUILDKIT_TLS_DIR)",
 		);
 	}
 	// Buildpack builds: the reasons petri.'s buildpack Dockerfile and the

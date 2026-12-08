@@ -54,6 +54,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://petri:petri@localhost:5432/petri
       BUILDKIT_HOST: tcp://127.0.0.1:1234
+      # A second BuildKit that wants a client certificate, as a build VM.
+      TEST_BUILDKIT_TLS_HOST: tcp://127.0.0.1:1235
+      TEST_BUILDKIT_TLS_DIR: ${{ github.workspace }}/.tools/buildkit-certs/client
       DOCKER_PROXY_HOST: tcp://127.0.0.1:2375
       EDGE_CONTAINER: edge
     steps:
@@ -108,6 +111,31 @@ jobs:
             sleep 1
           done
           docker logs buildkitd
+          exit 1
+
+      # As on a build VM (infrastructure/build-vm), on the same filtered
+      # network. Also published on Docker's default bridge, for the probe.
+      - name: Start BuildKit with mutual TLS
+        run: |
+          scripts/buildkit-certs.sh .tools/buildkit-certs 127.0.0.1 172.17.0.1
+          # Rootless BuildKit's user; the runner's is 1001.
+          sudo chown -R 1000:1000 .tools/buildkit-certs/daemon
+          docker run -d --name buildkitd-tls --network petri-build \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined \
+            -p 127.0.0.1:1235:1234 -p 172.17.0.1:1235:1234 \
+            -v "$PWD/.tools/buildkit-certs/daemon:/etc/buildkit/certs:ro" \
+            moby/buildkit:v0.34.2-rootless --addr tcp://0.0.0.0:1234 \
+            --tlscacert=/etc/buildkit/certs/ca.pem \
+            --tlscert=/etc/buildkit/certs/cert.pem \
+            --tlskey=/etc/buildkit/certs/key.pem
+          for _ in $(seq 1 30); do
+            .tools/bin/buildctl --addr "$TEST_BUILDKIT_TLS_HOST" \
+              --tlsdir "$TEST_BUILDKIT_TLS_DIR" debug workers && exit 0
+            sleep 1
+          done
+          docker logs buildkitd-tls
           exit 1
 
       - name: Start Docker socket proxy
@@ -166,6 +194,13 @@ jobs:
       - name: Egress probe with the firewall
         env:
           PROBE_BUILD_NETWORK: petri-build
+          PROBE_LAN_TARGETS: 169.254.169.254 80
+        run: scripts/probe-egress.sh
+
+      - name: Egress probe through a build VM's connection
+        env:
+          PROBE_BUILDKIT_ADDR: tcp://172.17.0.1:1235
+          PROBE_BUILDKIT_TLS_DIR: .tools/buildkit-certs/client
           PROBE_LAN_TARGETS: 169.254.169.254 80
         run: scripts/probe-egress.sh
 

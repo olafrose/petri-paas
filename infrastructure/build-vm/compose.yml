@@ -1,0 +1,50 @@
+# BuildKit on its own VM, for the petri. host's worker (docs/operations.md,
+# "Builds on a separate VM"). Nothing else runs here. On the build VM:
+#   docker compose -f infrastructure/build-vm/compose.yml up -d
+#
+# Reads BUILDKIT_CERTS (the daemon's certificates from
+# scripts/buildkit-certs.sh, default ./buildkit-certs next to this file),
+# BUILDKIT_MEMORY and BUILDKIT_CPUS from the environment or a .env file
+# next to this file.
+name: petri-build
+
+services:
+  # Rootless BuildKit, as in docker-compose.yml, but reachable from the
+  # LAN: only with a client certificate from petri.'s CA, and the firewall
+  # (scripts/install-firewall.sh --npm <petri. host> --ports 1234) lets
+  # only the petri. host connect.
+  buildkitd:
+    image: moby/buildkit:v0.34.2-rootless
+    restart: unless-stopped
+    networks: [build]
+    command:
+      - --addr=tcp://0.0.0.0:1234
+      - --config=/etc/buildkit/buildkitd.toml
+      - --tlscacert=/etc/buildkit/certs/ca.pem
+      - --tlscert=/etc/buildkit/certs/cert.pem
+      - --tlskey=/etc/buildkit/certs/key.pem
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+    # Room for the VM itself (proposed: 4 GB RAM, 2 vCPU).
+    mem_limit: ${BUILDKIT_MEMORY:-3g}
+    memswap_limit: ${BUILDKIT_MEMORY:-3g}
+    cpus: ${BUILDKIT_CPUS:-2}
+    pids_limit: 4096
+    ports:
+      - "1234:1234"
+    volumes:
+      - ../buildkit/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
+      - ${BUILDKIT_CERTS:-./buildkit-certs}:/etc/buildkit/certs:ro
+      - buildkit-state:/home/user/.local/share/buildkit
+
+networks:
+  # The interface name is what infrastructure/firewall/petri.nft filters
+  # on: builds reach the internet, not the LAN or this VM.
+  build:
+    driver_opts:
+      com.docker.network.bridge.name: pb-build
+
+volumes:
+  buildkit-state:
