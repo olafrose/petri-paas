@@ -52,7 +52,7 @@ RUN set -e; \
 	chmod 755 /out/cnb/start; \
 	echo "Start command: process \"$type\""
 
-FROM paketobuildpacks/ubuntu-noble-run:0.0.167
+FROM paketobuildpacks/ubuntu-noble-run:0.0.168
 # Owned by the build user, as the exporter does: the app (another user,
 # in the same group) can read its files but not change them.
 COPY --from=build --chown=1001:1001 /layers /layers
