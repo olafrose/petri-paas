@@ -14,7 +14,7 @@
 	},
 	"dependencies": {
 		"@fastify/multipart": "^10.1.9",
-		"@fastify/swagger": "^9.9.5",
+		"@fastify/swagger": "^9.9.6",
 		"@fastify/swagger-ui": "^6.1.5",
 		"@petri/build-engine": "workspace:*",
 		"@petri/config": "workspace:*",
@@ -23,7 +23,7 @@
 		"@petri/deployment-core": "workspace:*",
 		"@petri/jobs": "workspace:*",
 		"@petri/runtime": "workspace:*",
-		"better-auth": "^1.7.29",
+		"better-auth": "^1.7.30",
 		"drizzle-orm": "0.45.4",
 		"fastify": "^5.12.8",
 		"fastify-type-provider-zod": "^7.0.0",
